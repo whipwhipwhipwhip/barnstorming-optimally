@@ -1,0 +1,14 @@
+[project]
+name = "barnstorming-optimally"
+version = "0.1.0"
+description = "Investigations into a (hopefully provable) optimum for Barnstorming (Atari 2600)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy",
+    "pillow",
+    "stable-retro",
+]
+
+[tool.uv]
+package = false

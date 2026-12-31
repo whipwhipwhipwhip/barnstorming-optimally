@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+my_docs/
+*.bin
+*.bk2
+ram.csv
