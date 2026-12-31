@@ -17,7 +17,7 @@ It also has a Python simulator of the game (`python/sim.py`), which matches stab
 | Folder | Contents |
 |---|---|
 | `python/` | Movie replay, the readable simulator, and the checks against the emulator |
-| `rust/` | The fast simulator, for searching |
+| `rust/` | The fast simulator, and the lower bound |
 
 Run all commands from the top folder.
 
@@ -77,6 +77,18 @@ cargo build --release --manifest-path rust/Cargo.toml
 uv run python python/check_sim.py Barnstorming.bin alyosha-barnstorming.bk2 --rust
 uv run python python/check_collisions.py Barnstorming.bin alyosha-barnstorming.bk2 --rust
 ```
+
+## The lower bound so far
+
+No run without the barn glitch can finish in fewer than **1946 frames (32.45)**, if the simulator is right. The best known run takes 1960 (32.69).
+
+```bash
+rust/target/release/bound Barnstorming.bin --hits
+rust/target/release/exclusions Barnstorming.bin
+```
+
+- `bound` removes the geese and works backwards from the last barn, finding the exact fewest frames left from every state. `--hits` also lets a goose hit happen on any frame, which covers runs that hit geese. It takes about 80 seconds and 10 GB of memory. Without `--hits` it also rebuilds a best run in the simulator, and `--no-windmills` leaves only the barns.
+- `exclusions` shows that runs that crash or miss a barn take longer than that.
 
 ## Known RAM addresses
 

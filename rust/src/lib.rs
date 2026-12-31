@@ -33,26 +33,38 @@ fn overlap(a: &Line, b: &Line) -> bool {
 }
 
 pub struct Rom {
-    course: [u8; 64], // 0 nothing, 2 barn, 3 windmill
-    spawns: [u8; 16],
-    groups: [u8; 4],
-    lane_bit: [u8; 4],
-    second: [u8; 8],
-    pair_from: [u8; 8],
-    wings: [u8; 8],
+    pub course: [u8; 64], // 0 nothing, 2 barn, 3 windmill
+    pub spawns: [u8; 16],
+    pub groups: [u8; 4],
+    pub lane_bit: [u8; 4],
+    pub second: [u8; 8],
+    pub pair_from: [u8; 8],
+    pub wings: [u8; 8],
     /// Bit r: does the goose touch when the plane is r lines below the goose's top line?
-    goose: Vec<u64>, // [sprite][plane][x]
+    pub goose: Vec<u64>, // [sprite][plane][x]
     /// Bit y: does the obstacle touch a plane at height y?
-    mill: Vec<u128>, // [picture][plane][x]
-    barn: Vec<u128>, // [vane shown][plane][barn_x]
-    clip: [(u8, u8); 256], // roof and wall patterns by barn_x
+    pub mill: Vec<u128>, // [picture][plane][x]
+    pub barn: Vec<u128>, // [vane shown][plane][barn_x]
+    pub clip: [(u8, u8); 256], // roof and wall patterns by barn_x
 }
 
-fn at(a: usize, b: usize, x: usize) -> usize {
+pub fn at(a: usize, b: usize, x: usize) -> usize {
     (a * 3 + b) * 256 + x
 }
 
 impl Rom {
+    /// The same course with no geese. Every goose-free run of the real game is also a run here.
+    pub fn without_geese(mut self) -> Rom {
+        self.spawns = [0; 16];
+        self
+    }
+
+    /// The same course with windmills that cannot be hit.
+    pub fn without_windmills(mut self) -> Rom {
+        self.mill.fill(0);
+        self
+    }
+
     pub fn new(data: &[u8]) -> Rom {
         assert_eq!(data.len(), 4096, "expected a 4 KB ROM");
         let g = |a: usize| data[a & 0xFFF];
