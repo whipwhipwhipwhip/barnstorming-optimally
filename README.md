@@ -8,7 +8,9 @@ The best glitchless run we know of is Alyosha's 2017 tool-assisted run, at [32.6
 
 ## Status
 
-Early days. So far, the repo can replay that run in [stable-retro](https://github.com/Farama-Foundation/stable-retro) from its BizHawk movie file and log the console's RAM on every frame. The replay finishes with 32.69 on the in-game clock.
+Early days. The repo can replay that run in [stable-retro](https://github.com/Farama-Foundation/stable-retro) from its BizHawk movie file and log the console's RAM on every frame. The replay finishes with 32.69 on the in-game clock.
+
+It also has a Python simulator of the game (`sim.py`), which matches stable-retro in every test so far. Nothing has been compared with BizHawk yet beyond the final time.
 
 ## Setup
 
@@ -46,6 +48,18 @@ uv run python check_phases.py Barnstorming.bin alyosha-barnstorming.bk2
 ```
 
 This predicts every goose and windmill byte one frame ahead and compares it with the emulator, on the movie and on random play. It then replays the movie from all 72 starting phases. It takes about 40 seconds.
+
+## Checking the simulator
+
+```bash
+uv run python check_sim.py Barnstorming.bin alyosha-barnstorming.bk2
+uv run python check_collisions.py Barnstorming.bin alyosha-barnstorming.bk2
+```
+
+- `check_sim.py` plays whole games in the simulator and the emulator with the same inputs, and compares them every frame. The games are the movie, edited and shuffled versions of it, random flying, an autopilot, and games on the brink of hitting something. Use `--games` and `--seed` to run more.
+- `check_collisions.py` compares collisions at all 210,198 combinations of position and picture for single geese, windmills and barns.
+
+The simulator covers Game 1 at difficulty B, and reads its tables and sprites from your ROM.
 
 ## Known RAM addresses
 
