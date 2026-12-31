@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test a small model of Barnstorming's goose and windmill phases against the emulator.
 
-  uv run python check_phases.py Barnstorming.bin alyosha-barnstorming.bk2
+  uv run python python/check_phases.py Barnstorming.bin alyosha-barnstorming.bk2
 
 1. Predict every goose/windmill byte one frame ahead, on the movie and on random play.
 2. Start the movie from each reachable phase, using only controller inputs beforehand.

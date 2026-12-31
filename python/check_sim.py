@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare sim.py with the emulator, frame by frame, on the movie and on random play.
 
-  uv run python check_sim.py Barnstorming.bin alyosha-barnstorming.bk2
+  uv run python python/check_sim.py Barnstorming.bin alyosha-barnstorming.bk2
 
 Both sides get the same controller inputs from the same start. The simulator is never
 corrected from the emulator after the start, so one wrong pixel or fraction shows up as a mismatch.
@@ -12,6 +12,7 @@ from multiprocessing import Pool
 
 from check_phases import FIRE, RESET, run
 from replay_bk2 import install, read_movie
+import sim
 from sim import Game, Rom
 
 
@@ -154,7 +155,7 @@ def random_game(seed, movie, rom):
 
 
 def check(job):
-    rom_path, folder, name, movie = job
+    rom_path, folder, name, movie, rust = job
     rom = Rom(open(rom_path, "rb").read())
     pre, play = ((movie[:2], movie[2:] + [set()] * 60) if name == "movie"
                  else random_game(int(name.split()[1]), movie, rom))
@@ -164,7 +165,10 @@ def check(job):
     first = from_ram(ram[0])
     if first["frame"] != 1:
         return name, 0, "game did not start", Counter()
-    game = Game(rom, first["wings"], first["mill"], first["plane"], first["sprite1"])
+    engine = sim
+    if rust:
+        import rust_sim as engine
+    game = engine.Game(engine.Rom(open(rom_path, "rb").read()), first["wings"], first["mill"], first["plane"], first["sprite1"])
     seen, was = Counter(), None
     for i, (held, row) in enumerate(zip(play, ram)):
         game.step(*keys(held))
@@ -187,13 +191,14 @@ def check(job):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("rom"); p.add_argument("movie")
+    p.add_argument("--rust", action="store_true", help="check the Rust simulator instead of sim.py")
     p.add_argument("--games", type=int, default=200)
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
     movie, _ = read_movie(a.movie)
     with tempfile.TemporaryDirectory() as folder:
         install(a.rom, folder)
-        jobs = [(a.rom, folder, name, movie) for name in
+        jobs = [(a.rom, folder, name, movie, a.rust) for name in
                 ["movie"] + [f"seed {n}" for n in range(a.seed, a.seed + a.games)]]
         frames, failed, seen = 0, [], Counter()
         styles = {s: Counter() for s in STYLES}

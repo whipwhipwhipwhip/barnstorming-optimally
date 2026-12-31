@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Replay a BizHawk Atari 2600 movie (.bk2) in stable-retro and log RAM per frame.
 
-  uv run python replay_bk2.py barnstorming.a26 movie.bk2 --expect 32.69
-  uv run python replay_bk2.py barnstorming.a26 movie.bk2 --expect 32.69 --sweep 10
+  uv run python python/replay_bk2.py barnstorming.a26 movie.bk2 --expect 32.69
+  uv run python python/replay_bk2.py barnstorming.a26 movie.bk2 --expect 32.69 --sweep 10
 
 BizHawk and Stella may disagree about where frames start, especially just after
 power-on. --shift N delays the inputs by N frames (negative drops N frames);

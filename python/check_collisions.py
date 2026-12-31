@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare sim.py's collisions with the emulator at every position, one frame at a time.
 
-  uv run python check_collisions.py Barnstorming.bin alyosha-barnstorming.bk2
+  uv run python python/check_collisions.py Barnstorming.bin alyosha-barnstorming.bk2
 
 Random games can miss a single wrong pixel, so this places the obstacles directly in the
 emulator's memory: every height, every horizontal position near the plane, every picture.
@@ -13,15 +13,18 @@ from multiprocessing import Pool
 import numpy as np
 
 from replay_bk2 import BUTTONS, install, power_on, read_movie, retro
-from sim import Game, Rom
+import sim
 
 HEIGHTS = range(0x14, 0x7E)
 
 
 def check(job):
-    rom_path, folder, movie, plane, barn, picture, xs = job
+    rom_path, folder, movie, plane, barn, picture, xs, rust = job
+    engine = sim
+    if rust:
+        import rust_sim as engine
     retro.data.Integrations.add_custom_path(folder)
-    rom = Rom(open(rom_path, "rb").read())
+    rom = engine.Rom(open(rom_path, "rb").read())
     env = power_on()
     env.reset()
     for held in movie[:102]:
@@ -49,7 +52,7 @@ def check(job):
             real = [bool(out[0xB1 + lane - 0x80] & 0x80) for lane in range(4)]
             assert (out[0x81 - 0x80], out[0x90 - 0x80], out[0x8F - 0x80]) == (0x11, plane, y)
 
-            g = Game(rom, mill=picture, plane=plane, wing_sprite=sprite)
+            g = engine.Game(rom, mill=picture, plane=plane, wing_sprite=sprite)
             g.frame, g.y, g.dx, g.no_sink, g.mask = 0x10, y, 1, 9, 0xFF
             g.active, g.obstacle, g.is_barn = (0, 2, 1) if barn else (7, 0, 0)
             g.x, g.barn_x = ([x, 0, 0, 0], x) if barn else ([x] * 4, 0)
@@ -66,13 +69,14 @@ def check(job):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("rom"); p.add_argument("movie")
+    p.add_argument("--rust", action="store_true", help="check the Rust simulator instead of sim.py")
     a = p.parse_args()
     movie, _ = read_movie(a.movie)
     with tempfile.TemporaryDirectory() as folder:
         install(a.rom, folder)
-        jobs = [(a.rom, folder, movie, plane, False, picture, range(s, 160, 4))
+        jobs = [(a.rom, folder, movie, plane, False, picture, range(s, 160, 4), a.rust)
                 for plane in range(3) for picture in range(3) for s in range(1, 5)]
-        jobs += [(a.rom, folder, movie, plane, True, 0, range(s, 0xB8, 4))
+        jobs += [(a.rom, folder, movie, plane, True, 0, range(s, 0xB8, 4), a.rust)
                  for plane in range(3) for s in range(4)]
         with Pool(max(1, (os.cpu_count() or 2) - 2)) as pool:
             results = pool.map(check, jobs, chunksize=1)

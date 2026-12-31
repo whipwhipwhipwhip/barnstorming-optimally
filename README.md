@@ -10,7 +10,16 @@ The best glitchless run we know of is Alyosha's 2017 tool-assisted run, at [32.6
 
 Early days. The repo can replay that run in [stable-retro](https://github.com/Farama-Foundation/stable-retro) from its BizHawk movie file and log the console's RAM on every frame. The replay finishes with 32.69 on the in-game clock.
 
-It also has a Python simulator of the game (`sim.py`), which matches stable-retro in every test so far. Nothing has been compared with BizHawk yet beyond the final time.
+It also has a Python simulator of the game (`python/sim.py`), which matches stable-retro in every test so far. Nothing has been compared with BizHawk yet beyond the final time.
+
+## Layout
+
+| Folder | Contents |
+|---|---|
+| `python/` | Movie replay, the readable simulator, and the checks against the emulator |
+| `rust/` | The fast simulator, for searching |
+
+Run all commands from the top folder.
 
 ## Setup
 
@@ -28,7 +37,7 @@ You also need two files that are not in this repo:
 ## Replaying a movie
 
 ```bash
-uv run python replay_bk2.py Barnstorming.bin alyosha-barnstorming.bk2 --expect 32.69
+uv run python python/replay_bk2.py Barnstorming.bin alyosha-barnstorming.bk2 --expect 32.69
 ```
 
 This should report `32.69 on frame 1961, address $B6`. It also writes `ram.csv`, with one row per frame: the frame number, the inputs held, and all 128 bytes of RAM (`$80` to `$FF`).
@@ -44,7 +53,7 @@ This should report `32.69 on frame 1961, address $B6`. It also writes `ram.csv`,
 ## Checking the goose and windmill phases
 
 ```bash
-uv run python check_phases.py Barnstorming.bin alyosha-barnstorming.bk2
+uv run python python/check_phases.py Barnstorming.bin alyosha-barnstorming.bk2
 ```
 
 This predicts every goose and windmill byte one frame ahead and compares it with the emulator, on the movie and on random play. It then replays the movie from all 72 starting phases. It takes about 40 seconds.
@@ -52,14 +61,22 @@ This predicts every goose and windmill byte one frame ahead and compares it with
 ## Checking the simulator
 
 ```bash
-uv run python check_sim.py Barnstorming.bin alyosha-barnstorming.bk2
-uv run python check_collisions.py Barnstorming.bin alyosha-barnstorming.bk2
+uv run python python/check_sim.py Barnstorming.bin alyosha-barnstorming.bk2
+uv run python python/check_collisions.py Barnstorming.bin alyosha-barnstorming.bk2
 ```
 
 - `check_sim.py` plays whole games in the simulator and the emulator with the same inputs, and compares them every frame. The games are the movie, edited and shuffled versions of it, random flying, an autopilot, and games on the brink of hitting something. Use `--games` and `--seed` to run more.
 - `check_collisions.py` compares collisions at all 210,198 combinations of position and picture for single geese, windmills and barns.
 
 The simulator covers Game 1 at difficulty B, and reads its tables and sprites from your ROM.
+
+There is also a fast Rust version in `rust/`, for searching. With [Rust](https://rustup.rs) installed, build it and run the same checks on it:
+
+```bash
+cargo build --release --manifest-path rust/Cargo.toml
+uv run python python/check_sim.py Barnstorming.bin alyosha-barnstorming.bk2 --rust
+uv run python python/check_collisions.py Barnstorming.bin alyosha-barnstorming.bk2 --rust
+```
 
 ## Known RAM addresses
 
