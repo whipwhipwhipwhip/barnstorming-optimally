@@ -3,6 +3,8 @@
 //! Collisions are looked up in tables built from the ROM's sprites. `step` uses only fixed-size
 //! data, so a `Game` is cheap to copy, compare and hash.
 
+pub mod table;
+
 pub const UP: u8 = 1;
 pub const DOWN: u8 = 2;
 pub const FIRE: u8 = 4;

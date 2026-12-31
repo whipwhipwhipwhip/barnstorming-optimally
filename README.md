@@ -4,7 +4,7 @@ Investigations into a (hopefully provable) optimum for Barnstorming (Atari 2600,
 
 **The question:** in Game 1, without the barn-clipping glitch, what is the lowest in-game time that any inputs can produce?
 
-The best glitchless run we know of is Alyosha's 2017 tool-assisted run, at [32.69](https://tasvideos.org/3545M).
+**So far: between 1946 and 1952 frames, or 32.45 to 32.55.** The best glitchless run we knew of before was Alyosha's 2017 tool-assisted run, at [32.69](https://tasvideos.org/3545M).
 
 ## Status
 
@@ -17,7 +17,8 @@ It also has a Python simulator of the game (`python/sim.py`), which matches stab
 | Folder | Contents |
 |---|---|
 | `python/` | Movie replay, the readable simulator, and the checks against the emulator |
-| `rust/` | The fast simulator, and the lower bound |
+| `rust/` | The fast simulator, the lower bound, and the search for faster runs |
+| `runs/` | Runs found by the search |
 
 Run all commands from the top folder.
 
@@ -80,7 +81,7 @@ uv run python python/check_collisions.py Barnstorming.bin alyosha-barnstorming.b
 
 ## The lower bound so far
 
-No run without the barn glitch can finish in fewer than **1946 frames (32.45)**, if the simulator is right. The best known run takes 1960 (32.69).
+No run without the barn glitch can finish in fewer than **1946 frames (32.45)**, if the simulator is right.
 
 ```bash
 rust/target/release/bound Barnstorming.bin --hits
@@ -89,6 +90,22 @@ rust/target/release/exclusions Barnstorming.bin
 
 - `bound` removes the geese and works backwards from the last barn, finding the exact fewest frames left from every state. `--hits` also lets a goose hit happen on any frame, which covers runs that hit geese. It takes about 80 seconds and 10 GB of memory. Without `--hits` it also rebuilds a best run in the simulator, and `--no-windmills` leaves only the barns.
 - `exclusions` shows that runs that crash or miss a barn take longer than that.
+
+## The best run so far
+
+`runs/1952.txt` finishes in **1952 frames (32.55)**. To fly it in stable-retro, from power-on and with controller inputs only:
+
+```bash
+uv run python python/verify_run.py Barnstorming.bin runs/1952.txt --png final.png
+```
+
+`runs/1952_inputs.txt` lists its inputs from power-on, one frame per line. It has not been tried in BizHawk yet. It was found with:
+
+```bash
+rust/target/release/search Barnstorming.bin 1959 --beam 600000 --save found.txt
+```
+
+This keeps only the most promising states, so finding nothing faster does not prove that nothing is. Without `--beam` the search is exhaustive, but it currently runs out of memory.
 
 ## Known RAM addresses
 
