@@ -39,10 +39,34 @@ This should report `32.69 on frame 1961, address $B6`. It also writes `ram.csv`,
 | `--shift N` | Delay the inputs by N frames, if a movie does not sync |
 | `--sweep K` | Try every shift from -K to K |
 
+## Checking the goose and windmill phases
+
+```bash
+uv run python check_phases.py Barnstorming.bin alyosha-barnstorming.bk2
+```
+
+This predicts every goose and windmill byte one frame ahead and compares it with the emulator, on the movie and on random play. It then replays the movie from all 72 starting phases. It takes about 40 seconds.
+
 ## Known RAM addresses
+
+These apply while a game is in progress.
 
 | Address | Meaning |
 |---|---|
-| `$B6` | Timer, seconds (BCD) |
-| `$B7` | Timer, hundredths (BCD) |
+| `$81` | Frame counter, reset to 1 when a game starts |
+| `$8F` | Plane height; larger is lower, `$7D` is the lowest |
+| `$90` | Plane animation (3 pictures) |
+| `$91` | Windmill animation (3 pictures, 4 frames each) |
+| `$A4` | Obstacle number |
+| `$A5` | Position in the goose spawn table |
+| `$B6`, `$B7` | Timer, seconds and hundredths (BCD) |
 | `$B8` | Timer, fraction of a hundredth (in 256ths) |
+| `$D0` | Which goose lanes are active (one bit each) |
+| `$D3` | Barns left (BCD) |
+| `$D5`, `$D6` | Vertical and horizontal speed, in 1/16 px per frame |
+| `$D7`, `$D8` | Whole pixels moved this frame, vertical and horizontal |
+| `$D9`, `$DA` | Leftover fractions of a pixel, vertical and horizontal |
+| `$DC` | Goose wing animation (8 steps, 8 frames each) |
+| `$DF` | Position of a barn on screen |
+| `$E8` | Position of a windmill on screen |
+| `$E9` to `$EB` | Position of the goose in each lane |
