@@ -18,7 +18,7 @@ It also has a Python simulator of the game (`python/sim.py`), which matches stab
 |---|---|
 | `python/` | Movie replay, the readable simulator, and the checks against the emulator |
 | `rust/` | The fast simulator, the lower bound, and the search for faster runs |
-| `runs/` | Runs found by the search |
+| `runs/` | Runs found by the search, as text and as a BizHawk movie |
 
 Run all commands from the top folder.
 
@@ -99,7 +99,16 @@ rust/target/release/exclusions Barnstorming.bin
 uv run python python/verify_run.py Barnstorming.bin runs/1952.txt --png final.png
 ```
 
-`runs/1952_inputs.txt` lists its inputs from power-on, one frame per line. It has not been tried in BizHawk yet. It was found with:
+`runs/1952_inputs.txt` lists its inputs from power-on, one frame per line.
+
+`runs/1952.bk2` is the same run as a BizHawk movie. It replays to 32.55 in stable-retro, but has not been tried in BizHawk yet. It was made from the text file, with the settings copied from Alyosha's movie:
+
+```bash
+uv run python python/make_bk2.py Barnstorming.bin runs/1952.txt alyosha-barnstorming.bk2 runs/1952.bk2
+uv run python python/replay_bk2.py Barnstorming.bin runs/1952.bk2 --expect 32.55
+```
+
+The run was found with:
 
 ```bash
 rust/target/release/search Barnstorming.bin 1959 --beam 600000 --save found.txt

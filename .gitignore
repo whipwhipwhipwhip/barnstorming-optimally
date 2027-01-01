@@ -226,3 +226,4 @@ my_docs/
 *.bin
 *.bk2
 ram.csv
+!runs/*.bk2

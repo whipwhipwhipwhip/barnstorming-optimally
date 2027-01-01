@@ -3,6 +3,8 @@
 //! Collisions are looked up in tables built from the ROM's sprites. `step` uses only fixed-size
 //! data, so a `Game` is cheap to copy, compare and hash.
 
+pub mod flock;
+pub mod front;
 pub mod table;
 
 pub const UP: u8 = 1;
@@ -58,6 +60,13 @@ impl Rom {
     /// The same course with no geese. Every goose-free run of the real game is also a run here.
     pub fn without_geese(mut self) -> Rom {
         self.spawns = [0; 16];
+        self
+    }
+
+    /// The same course with geese in some lanes only: 1 is the lowest, 3 the highest.
+    pub fn with_lanes(mut self, lanes: &[usize]) -> Rom {
+        let keep = lanes.iter().fold(0, |m, &l| m | self.lane_bit[l]);
+        self.spawns.iter_mut().for_each(|s| *s &= keep);
         self
     }
 
@@ -288,7 +297,7 @@ impl Game {
         }
     }
 
-    fn geese(&mut self, rom: &Rom) {
+    pub fn geese(&mut self, rom: &Rom) {
         let mut active = self.active;
         for lane in (1..4).rev() {
             if active & 1 != 0 {
@@ -367,7 +376,7 @@ impl Game {
         (self.vx, self.dx) = if self.crash_kind == 2 { (0, -1) } else { (4, 1) };
     }
 
-    fn scroll(&mut self, rom: &Rom) {
+    pub fn scroll(&mut self, rom: &Rom) {
         let place = if self.is_barn { &mut self.barn_x } else { &mut self.x[0] };
         *place = (*place as i32 - self.dx as i32) as u8;
         if *place >= 0xF0 {

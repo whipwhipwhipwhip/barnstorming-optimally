@@ -197,3 +197,32 @@ pub fn solve(rom: &Rom, o: usize, after: &Row, floor: usize, opposite: bool, thr
     }
     std::mem::take(&mut clear[end % 4])
 }
+
+/// A row in one byte per state: the smallest value, and each difference from it (255: cannot
+/// finish, or not worth keeping).
+pub struct Small {
+    pub least: u16,
+    pub over: Vec<u8>,
+}
+
+impl Small {
+    pub fn new(row: &Row, threads: usize) -> Small {
+        let size = row.len().div_ceil(threads);
+        let least = std::thread::scope(|s| {
+            let jobs: Vec<_> = row.chunks(size).map(|c| s.spawn(|| *c.iter().min().unwrap())).collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).min().unwrap()
+        });
+        let mut over = vec![255; row.len()];
+        std::thread::scope(|s| {
+            for (to, from) in over.chunks_mut(size).zip(row.chunks(size)) {
+                s.spawn(move || to.iter_mut().zip(from).for_each(|(t, &f)| *t = (f - least).min(255) as u8));
+            }
+        });
+        Small { least, over }
+    }
+
+    /// The row again. Values more than 254 above the smallest come back as "cannot finish".
+    pub fn row(&self) -> Row {
+        self.over.iter().map(|&v| if v == 255 { NONE } else { self.least + v as u16 }).collect()
+    }
+}
