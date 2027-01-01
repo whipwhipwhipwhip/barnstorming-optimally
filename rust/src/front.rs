@@ -150,10 +150,11 @@ pub fn ways(g: &Game, down: bool, slower: bool, rom: &Rom, seen: &Contact) -> ([
 }
 
 /// One frame for a leader and everything behind it. `alive` gives the heights at which this game,
-/// or any that it stands for, can still finish in time. Returns true if the last barn counts.
+/// or any that it stands for, can still finish in time. `out` also gets the progress given up on
+/// this frame, in sixteenths of a pixel. Returns true if the last barn counts.
 #[allow(clippy::too_many_arguments)]
 pub fn step(g: &Game, mask: u128, way: Way, slower: bool, rom: &Rom, seen: &Contact, behind: &Behind,
-            alive: &impl Fn(&Game, u128) -> u128, out: &mut impl FnMut(Game, u128)) -> bool {
+            alive: &impl Fn(&Game, u128) -> u128, out: &mut impl FnMut(Game, u128, i32)) -> bool {
     debug_assert!(g.vx >= 0x18 && g.stun == [0; 4] && !g.hit[1..].contains(&true));
     let Way { keys, vx, .. } = way;
     let speed = vx - if keys & 3 != 0 { vx >> 4 } else { 0 };
@@ -173,6 +174,7 @@ pub fn step(g: &Game, mask: u128, way: Way, slower: bool, rom: &Rom, seen: &Cont
         let least = if slower { 1 } else { speed >> 4 };
         for dx in (least..=most).rev() {
             let run = if dx == most { speed + from.fx } else { dx * 16 + 15 };
+            let lost = back * 16 + (speed + g.fx) as i32 - run as i32;
             flock::step_by(&from, m, (keys, vx), Some(run), rom, seen, |n, part| {
                 if n.done {
                     done = true;
@@ -186,7 +188,7 @@ pub fn step(g: &Game, mask: u128, way: Way, slower: bool, rom: &Rom, seen: &Cont
                     && (n.hit[0] || !n.is_barn || part & behind.0[n.plane as usize * 256 + n.barn_x as usize] == 0)
                     && (1..4).all(|i| n.group[i] == from.group[i]
                         && if from.x[i] == 0 { n.x[i] == 0 } else { n.x[i] + dx == from.x[i] + 1 });
-                out(n, part);
+                out(n, part, lost);
             });
             if plain {
                 break;

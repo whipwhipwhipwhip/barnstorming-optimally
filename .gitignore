@@ -227,3 +227,5 @@ my_docs/
 *.bk2
 ram.csv
 !runs/*.bk2
+store/
+near.txt

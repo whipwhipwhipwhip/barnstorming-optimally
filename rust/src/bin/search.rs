@@ -1,7 +1,7 @@
 //! Search the full game, geese included, for a run of at most N frames.
 //!
 //!   cargo run --release --bin search -- ROM N [LAST_N] [--start MILL,PLANE,WINGS] [--scouts FILE]
-//!                                          [--beam M] [--save FILE]
+//!                                          [--beam M] [--save FILE] [--near FILE [--within Y]]
 //!
 //! With LAST_N, tries N, N+1, ... until a run is found. Without --start, all 72 starts are
 //! searched together. Every distinct state is followed, frame by frame. A state is dropped only
@@ -13,6 +13,9 @@
 //! but proves nothing when it does not. A run that it finds is flown again in the plain simulator
 //! and saved as MILL,PLANE,WINGS INPUTS, the same format as a scout.
 //!
+//! --near keeps only planes within Y (8) pixels of the height given for each frame, one per line, as
+//! written by `decide --trace --heights FILE`. Like a beam, this can find runs but not rule them out.
+//!
 //! Scouts are known finishing runs (see `make_scouts.py`) that check the search itself. Each is
 //! flown through the same steps, and the search stops with an error if the table ever claims
 //! that a scout cannot finish when it did, or if tidying a state changes when it finishes.
@@ -21,7 +24,7 @@ use barnstorming::{table::*, *};
 use std::collections::HashMap;
 use std::time::Instant;
 
-const GAP: usize = 12; // pixels between checkpoints, where states are compared with the table
+const GAP: usize = 24; // pixels between checkpoints, where states are compared with the table
 const FAR: u8 = 255;
 
 const SLOW: usize = (24 - VX0) * BLOCK; // states below 24/16 px per frame, which come first
@@ -235,7 +238,7 @@ enum Answer {
     Nothing,
 }
 
-fn search(rom: &Rom, quiet: &Rom, entry: &[Row], starts: &[Game], limit: u16, scouts: &[String], beam: Option<usize>, save: Option<&str>, threads: usize) -> Answer {
+fn search(rom: &Rom, quiet: &Rom, entry: &[Option<Small>], starts: &[Game], limit: u16, scouts: &[String], beam: Option<usize>, save: Option<&str>, near: &[i32], within: i32, threads: usize) -> Answer {
     let clock = Instant::now();
     let mut scouts: Vec<Scout> = scouts.iter().map(|l| Scout::read(l, rom)).collect();
     let (flown, mut checks, mut arrived) = (scouts.len(), 0u64, 0);
@@ -259,7 +262,7 @@ fn search(rom: &Rom, quiet: &Rom, entry: &[Row], starts: &[Game], limit: u16, sc
             let lo = scouts.iter().map(|s| s.tidied.obstacle as usize).filter(|&o| o + 1 >= lo).min().unwrap_or(lo).min(lo);
             points.retain(|&o, _| o >= lo);
             for o in lo.max(1)..=hi.min(LAST) {
-                points.entry(o).or_insert_with(|| Checkpoints::new(quiet, o, &entry[o + 1], threads));
+                points.entry(o).or_insert_with(|| Checkpoints::new(quiet, o, &entry[o + 1].as_ref().unwrap().row(), threads));
             }
         }
         for s in &mut scouts {
@@ -301,6 +304,9 @@ fn search(rom: &Rom, quiet: &Rom, entry: &[Row], starts: &[Game], limit: u16, sc
                             finished = Some(from);
                         }
                         // A beam also skips goose hits: they cost too much to be promising.
+                        if near.get(tick as usize - 1).is_some_and(|y| (n.y as i32 - y).abs() > within) {
+                            continue;
+                        }
                         if n.done || n.stun[0] != 0 || beam.is_some() && n.hit[1..] != [false; 3] {
                             continue;
                         }
@@ -380,6 +386,9 @@ fn main() {
     let (rom, quiet) = (Rom::new(&data), Rom::new(&data).without_geese());
     let beam: Option<usize> = value("--beam").map(|v| v.parse().unwrap());
     let save = value("--save");
+    let near: Vec<i32> = value("--near").map_or(vec![], |f| std::fs::read_to_string(f).unwrap().lines().map(|l| l.parse().unwrap()).collect());
+    let within: i32 = value("--within").map_or(8, |v| v.parse().unwrap());
+    assert!(near.is_empty() || beam.is_some(), "--near needs --beam: it proves nothing");
     let limit: u16 = args[1].parse().expect("usage: search ROM FRAMES");
     let last: u16 = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(limit);
     let starts: Vec<Game> = match value("--start") {
@@ -394,15 +403,18 @@ fn main() {
     assert!(rom.groups.iter().all(|&g| g == 4) && rom.spawns[0] == 0);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).max(1));
     let clock = Instant::now();
-    let mut entry: Vec<Row> = vec![vec![]; LAST + 2];
-    entry[LAST + 1] = vec![NONE; BLOCK * BLOCKS];
+    let mut entry: Vec<Option<Small>> = (0..LAST + 2).map(|_| None).collect();
+    let mut row = vec![NONE; BLOCK * BLOCKS];
+    entry[LAST + 1] = Some(Small::new(&row, threads));
     for o in (2..=LAST).rev() {
-        entry[o] = solve(&quiet, o, &entry[o + 1], 16, false, threads, |_, _, _| {});
+        row = solve(&quiet, o, &row, 16, false, threads, |_, _, _| {});
+        entry[o] = Some(Small::new(&row, threads));
     }
+    drop(row);
     println!("table ready ({:.0?}); {} starts", clock.elapsed(), starts.len());
     for n in limit..=last {
         println!("at most {n} frames ({}.{:02}):", n as u32 * 427 / 25600, n as u32 * 427 / 256 % 100);
-        if let Answer::Found = search(&rom, &quiet, &entry, &starts, n, &scouts, beam, save.as_deref(), threads) {
+        if let Answer::Found = search(&rom, &quiet, &entry, &starts, n, &scouts, beam, save.as_deref(), &near, within, threads) {
             break;
         }
     }

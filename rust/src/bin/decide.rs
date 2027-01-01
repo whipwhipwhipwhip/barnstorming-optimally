@@ -1,6 +1,6 @@
 //! Is there any run of at most N frames? The same question as `prove.rs`, with far fewer states.
 //!
-//!   cargo run --release --bin decide -- ROM N [--scouts FILE] [--mill M,..] [--wings W,..] [--lanes L,..] [--store DIR] [--exact] [--test]
+//!   cargo run --release --bin decide -- ROM N [--scouts FILE] [--mill M,..] [--wings W,..] [--lanes L,..] [--store DIR] [--exact] [--trace [--heights FILE]] [--test]
 //!
 //! Follows leaders, each of which stands for itself and everything behind it (see `front.rs`). A
 //! leader is dropped only when the goose-free table shows that neither it nor anything behind it
@@ -17,6 +17,9 @@
 //! Runs that crash or hit a goose are bounded separately, from every place and time that a
 //! surviving leader reaches. Runs that miss a barn need at least 2069 frames (`exclusions.rs`).
 //!
+//! --trace works back from the first leader home, and flies its inputs in the ordinary simulator. It
+//! needs --store, and is best used on one phase.
+//!
 //! Scouts are known finishing runs. Those within the limit must stay behind some leader on every
 //! frame, or the program stops with an error. --test instead follows many disturbed versions of the
 //! scouts' runs, and checks that some leader stands for the plane on every frame.
@@ -27,6 +30,8 @@ use std::time::Instant;
 const PIECE: usize = 1 << 12; // leaders handed to a thread at a time
 const ROUND: usize = 1 << 21; // leaders expanded before their results are merged
 const LARGEST: usize = 60_000_000; // give up beyond this many leaders at once, to spare the memory
+const EVERY: u16 = 16; // frames between saved layers, for --trace
+const KEPT: usize = 4000; // ways home to keep while tracing back
 const SLOWEST: usize = 24; // slowest speed in the table: only a crash or a goose makes it lower
 const RUNS: usize = 6 * 16 * NY; // [vy][fy][y]
 const PARTS: usize = 4; // the table tells quarters of a pixel apart
@@ -159,6 +164,8 @@ struct Group {
     widest: usize,
     crash: u16, // least total for a run that crashes somewhere
     goose: u16, // the same for a run that hits a goose
+    saved: Vec<(u16, Vec<Vec<Leader>>)>, // for --trace
+    home: Option<u16>, // when the first leader finished
     answer: Option<bool>,
 }
 
@@ -170,6 +177,7 @@ struct World<'a> {
     threads: usize,
     after_crash: Vec<Vec<u16>>,
     after_goose: Vec<Vec<u16>>,
+    trace: bool,
 }
 
 impl World<'_> {
@@ -181,6 +189,53 @@ impl World<'_> {
 
 fn shard(k: u128, threads: usize) -> usize {
     (mix(k >> 12) >> 40) as usize % threads
+}
+
+/// One frame for a whole layer of leaders. Also tells whether any got home.
+fn expand(w: &World, layer: &[Vec<Leader>], tick: u16, tables: &[Option<Table>]) -> (Vec<Vec<Leader>>, bool) {
+    let pieces: Vec<&[Leader]> = layer.iter().flat_map(|v| v.chunks(PIECE)).collect();
+    let mut shards: Vec<Vec<Leader>> = vec![vec![]; w.threads];
+    let found = AtomicUsize::new(0);
+    for round in pieces.chunks(ROUND / PIECE) {
+        let next = AtomicUsize::new(0);
+        let parts: Vec<Vec<Vec<Leader>>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = (0..w.threads).map(|_| s.spawn(|| {
+                let mut out: Vec<Vec<Leader>> = vec![vec![]; w.threads];
+                let table = |g: &Game| tables[g.obstacle as usize].as_ref().expect("table no longer held");
+                let before = |g: &Game, m: u128| table(g).alive(g, m, w.limit - (tick - 1));
+                while let Some(piece) = round.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    for &(packed, mask) in *piece {
+                        let (g, down) = unpack(packed, tick - 1, w.rom);
+                        let (ways, count) = ways(&g, down, w.slower(), w.rom, w.seen);
+                        for &c in &ways[..count] {
+                            if front::step(&g, mask, c, w.slower(), w.rom, w.seen, w.behind, &before, &mut |n, m, _| {
+                                let m = table(&n).alive(&n, m, w.limit - tick);
+                                if m != 0 {
+                                    let k = pack(&n, c.down, w.rom);
+                                    out[shard(k, w.threads)].push((k, m));
+                                }
+                            }) {
+                                found.store(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+                out.iter_mut().for_each(thin);
+                out
+            })).collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        std::thread::scope(|s| {
+            for (t, all) in shards.iter_mut().enumerate() {
+                let parts = &parts;
+                s.spawn(move || {
+                    parts.iter().for_each(|p| all.extend(&p[t]));
+                    thin(all);
+                });
+            }
+        });
+    }
+    (shards, found.into_inner() != 0)
 }
 
 impl Group {
@@ -206,7 +261,8 @@ impl Group {
             shards[shard(k, w.threads)].push((k, mask));
         }
         shards.iter_mut().for_each(thin);
-        Group { mill, wings, tick: FIRST as u16, layer: shards, total: 0, widest: 0, crash: u16::MAX, goose: u16::MAX, answer: None }
+        let saved = if w.trace { vec![(FIRST as u16, shards.clone())] } else { vec![] };
+        Group { mill, wings, tick: FIRST as u16, layer: shards, total: 0, widest: 0, crash: u16::MAX, goose: u16::MAX, saved, home: None, answer: None }
     }
 
     /// Step until some leader needs the table of an obstacle after `top`.
@@ -227,49 +283,11 @@ impl Group {
             }
             self.tick += 1;
             let tick = self.tick;
-            let pieces: Vec<&[Leader]> = self.layer.iter().flat_map(|v| v.chunks(PIECE)).collect();
-            let mut shards: Vec<Vec<Leader>> = vec![vec![]; w.threads];
-            let found = AtomicUsize::new(0);
-            for round in pieces.chunks(ROUND / PIECE) {
-                let next = AtomicUsize::new(0);
-                let parts: Vec<Vec<Vec<Leader>>> = std::thread::scope(|s| {
-                    let jobs: Vec<_> = (0..w.threads).map(|_| s.spawn(|| {
-                        let mut out: Vec<Vec<Leader>> = vec![vec![]; w.threads];
-                        let table = |g: &Game| tables[g.obstacle as usize].as_ref().expect("table no longer held");
-                        let before = |g: &Game, m: u128| table(g).alive(g, m, w.limit - (tick - 1));
-                        while let Some(piece) = round.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            for &(packed, mask) in *piece {
-                                let (g, down) = unpack(packed, tick - 1, w.rom);
-                                let (ways, count) = ways(&g, down, w.slower(), w.rom, w.seen);
-                                for &c in &ways[..count] {
-                                    if front::step(&g, mask, c, w.slower(), w.rom, w.seen, w.behind, &before, &mut |n, m| {
-                                        let m = table(&n).alive(&n, m, w.limit - tick);
-                                        if m != 0 {
-                                            let k = pack(&n, c.down, w.rom);
-                                            out[shard(k, w.threads)].push((k, m));
-                                        }
-                                    }) {
-                                        found.store(1, Ordering::Relaxed);
-                                    }
-                                }
-                            }
-                        }
-                        out.iter_mut().for_each(thin);
-                        out
-                    })).collect();
-                    jobs.into_iter().map(|j| j.join().unwrap()).collect()
-                });
-                std::thread::scope(|s| {
-                    for (t, all) in shards.iter_mut().enumerate() {
-                        let parts = &parts;
-                        s.spawn(move || {
-                            parts.iter().for_each(|p| all.extend(&p[t]));
-                            thin(all);
-                        });
-                    }
-                });
+            let (layer, found) = expand(w, &self.layer, tick, tables);
+            self.layer = layer;
+            if w.trace && tick % EVERY == 0 {
+                self.saved.push((tick, self.layer.clone()));
             }
-            self.layer = shards;
             let size: usize = self.layer.iter().map(|v| v.len()).sum();
             self.total += size as u64;
             self.widest = self.widest.max(size);
@@ -279,15 +297,19 @@ impl Group {
                     s.game.step(w.rom, k);
                 }
                 if s.game.done {
-                    assert!(found.load(Ordering::Relaxed) != 0 || s.game.ticks < tick, "a scout got home, but no leader did");
+                    assert!(found || s.game.ticks < tick, "a scout got home, but no leader did");
                     continue;
                 }
                 let (g, height) = settled(s.game, w.rom, w.seen);
                 assert!(self.layer.iter().flatten().any(|l| stands_for(l, w.slower(), &g, height, tick, w.rom)), "no leader stands for a scout at frame {tick}");
             }
-            let found = found.into_inner() != 0;
-            if found || size == 0 || tick == w.limit {
-                self.answer = Some(found);
+            if found && self.home.is_none() {
+                self.home = Some(tick);
+            }
+            // go on past the first leader home if there are scouts to follow
+            if self.home.is_some() && scouts.iter().all(|s| s.game.done) || size == 0 || tick == w.limit {
+                assert!(scouts.iter().all(|s| s.game.done), "the search ended before a scout got home");
+                self.answer = Some(self.home.is_some());
                 self.layer = vec![];
                 return;
             }
@@ -297,6 +319,161 @@ impl Group {
             }
         }
     }
+}
+
+/// A leader and height on the way home.
+#[derive(Clone, Copy)]
+struct Node {
+    k: u128,
+    y: u32,
+    cost: i32, // progress given up from here on, in sixteenths of a pixel
+    next: usize,
+    way: Way,
+    lost: i32, // progress given up on the coming frame
+}
+
+/// Work back from the first leader home, a saved stretch at a time, keeping the ways home that
+/// give up the least. Then fly the best one in the ordinary simulator, and say what goes wrong.
+fn trace(w: &World, g: &Group, save: Option<&str>, tables: &mut [Option<Table>], table: &mut dyn FnMut(usize) -> Table) {
+    let home = g.home.unwrap();
+    // ways[t]: nodes at frame t
+    let mut ways_home: Vec<Vec<Node>> = vec![vec![]; home as usize + 1];
+    for (from, saved) in g.saved.iter().rev().filter(|s| s.0 < home) {
+        let seen: Vec<usize> = saved.iter().flatten().map(|l| (l.0 >> 12) as usize & 31).collect();
+        let (low, high) = (*seen.iter().min().unwrap(), *seen.iter().max().unwrap() + 1);
+        for o in 1..=LAST {
+            if o < low || o > high {
+                tables[o] = None;
+            } else if tables[o].is_none() {
+                tables[o] = Some(table(o));
+            }
+        }
+        let mut layers = vec![saved.clone()];
+        for tick in from + 1..(from + EVERY).min(home) {
+            let next = expand(w, layers.last().unwrap(), tick, tables).0;
+            layers.push(next);
+        }
+        while let Some(layer) = layers.pop() {
+            let t = from + layers.len() as u16;
+            let list = before(w, &layer, t, t + 1 == home, &ways_home[t as usize + 1], tables);
+            assert!(!list.is_empty(), "lost the way at frame {t}");
+            ways_home[t as usize] = list;
+        }
+    }
+    let start = &ways_home[FIRST];
+    println!("windmill {} wings {}: {} ways kept at frame {FIRST}; the best gives up {}/16 pixels for free", g.mill, g.wings, start.len(), start[0].cost);
+
+    let (mut i, mut inputs, mut heights) = (0, vec![], vec![start[0].y]);
+    for t in FIRST..home as usize {
+        let n = ways_home[t][i];
+        let (lead, _) = unpack(n.k, t as u16, w.rom);
+        if n.lost != 0 {
+            println!("  frame {}: gives up {}/16 at obstacle {} ({}), position {}, height {}, speed {}", t + 1, n.lost, lead.obstacle,
+                     if lead.is_barn { "barn" } else { "windmill" }, position(&lead), n.y, lead.vx);
+        }
+        let release = t % 2 == 1 && n.way.vx <= lead.vx && lead.vx < 37 || n.way.vx < lead.vx;
+        inputs.push(if w.slower() { n.way.keys & 3 | if release { 0 } else { FIRE } } else { n.way.keys });
+        i = n.next;
+        if t + 1 < home as usize {
+            heights.push(ways_home[t + 1][i].y);
+        }
+    }
+    // the opening: every state there is exact, so search forward for this one
+    let (goal, _) = unpack(start[0].k, FIRST as u16, w.rom);
+    let planes = if w.slower() { 0..1 } else { 0..3 };
+    let first = planes.map(|p| (settled(Game::new(w.rom, g.wings, g.mill, p), w.rom, w.seen), None::<((Game, u128), u8)>));
+    let mut layers = vec![first.collect::<std::collections::HashMap<_, _>>()];
+    for _ in 0..FIRST {
+        let mut next = std::collections::HashMap::new();
+        for &(game, bit) in layers.last().unwrap().keys() {
+            let (choices, count) = w.seen.choices(&game);
+            for &c in &choices[..count] {
+                flock::step(&game, bit, c, w.rom, w.seen, |n, m| { next.entry((n, m)).or_insert(Some(((game, bit), c.0))); });
+            }
+        }
+        layers.push(next);
+    }
+    let (mut at, mut opening) = ((goal, 1u128 << start[0].y), vec![]);
+    for layer in layers[1..].iter().rev() {
+        let (from, keys) = layer.get(&at).expect("the opening does not lead here").unwrap();
+        opening.push(if w.slower() { keys | FIRE } else { keys });
+        at = from;
+    }
+    let pictures = if w.slower() { 0..3 } else { at.0.plane..at.0.plane + 1 };
+    opening.reverse();
+    opening.extend(inputs);
+    if let Some(f) = save {
+        // the heights in the opening follow from its inputs
+        let mut game = Game::new(w.rom, g.wings, g.mill, 0);
+        let mut all: Vec<u32> = opening[..FIRST].iter().map(|&k| { game.step(w.rom, k); game.y as u32 }).collect();
+        assert!(all[FIRST - 1] == heights[0]);
+        all.extend(&heights[1..]);
+        std::fs::write(f, all.iter().map(|y| format!("{y}\n")).collect::<String>()).unwrap();
+    }
+    for plane in pictures {
+        let mut game = Game::new(w.rom, g.wings, g.mill, plane);
+        let mut end = "flew on past the end".to_string();
+        for (t, &k) in opening.iter().enumerate() {
+            let old = game;
+            game.step(w.rom, k);
+            let what = if game.done { "GOT HOME" } else if game.stun[0] != 0 || game.hit[0] && !game.is_barn { "crashed" }
+                else if game.hit[1..].contains(&true) { "hit a goose" }
+                else if t + 1 >= FIRST && t + 1 < home as usize && heights[t + 1 - FIRST] != game.y as u32 { "left the planned heights" } else { continue };
+            end = format!("{what} on frame {} at obstacle {}, position {}, height {}", t + 1, old.obstacle, position(&old), game.y);
+            break;
+        }
+        println!("  flown with plane picture {plane}: {end}");
+        println!("  {},{plane},{} {}", g.mill, g.wings, opening.iter().map(|k| (b'0' + k) as char).collect::<String>());
+    }
+}
+
+/// The leaders in this layer that lead to one of `goals` on the next frame, or home if `last`.
+fn before(w: &World, layer: &[Vec<Leader>], t: u16, last: bool, goals: &[Node], tables: &[Option<Table>]) -> Vec<Node> {
+    let mut index = std::collections::HashMap::<u128, Vec<usize>>::new();
+    goals.iter().enumerate().for_each(|(i, n)| index.entry(n.k).or_default().push(i));
+    let index = &index;
+    let alive = |g: &Game, m: u128| tables[g.obstacle as usize].as_ref().unwrap().alive(g, m, w.limit - t);
+    let alive = &alive;
+    let mut all: Vec<Node> = std::thread::scope(|s| {
+        let jobs: Vec<_> = layer.iter().map(|shard| s.spawn(move || {
+            let mut found = vec![];
+            for &(k, mask) in shard {
+                let (g, down) = unpack(k, t, w.rom);
+                let (ways, count) = ways(&g, down, w.slower(), w.rom, w.seen);
+                for &way in &ways[..count] {
+                    let mut hit = false;
+                    let done = front::step(&g, mask, way, w.slower(), w.rom, w.seen, w.behind, alive, &mut |n, part, _| {
+                        hit |= index.get(&pack(&n, way.down, w.rom)).is_some_and(|l| l.iter().any(|&i| part >> goals[i].y & 1 != 0));
+                    });
+                    if !(hit || last && done) {
+                        continue;
+                    }
+                    for y in (0..128).filter(|y| mask >> y & 1 != 0) {
+                        let mut best: Option<Node> = None;
+                        let done = front::step(&g, 1 << y, way, w.slower(), w.rom, w.seen, w.behind, alive, &mut |n, part, lost| {
+                            for &i in index.get(&pack(&n, way.down, w.rom)).into_iter().flatten() {
+                                let cost = goals[i].cost + lost;
+                                if part >> goals[i].y & 1 != 0 && best.map_or(true, |b| cost < b.cost) {
+                                    best = Some(Node { k, y, cost, next: i, way, lost });
+                                }
+                            }
+                        });
+                        if last && done {
+                            best = Some(Node { k, y, cost: 0, next: 0, way, lost: 0 });
+                        }
+                        found.extend(best);
+                    }
+                }
+            }
+            found
+        })).collect();
+        jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+    });
+    all.sort_by_key(|n| (n.k, n.y, n.cost));
+    all.dedup_by_key(|n| (n.k, n.y));
+    all.sort_by_key(|n| (n.cost, n.k, n.y));
+    all.truncate(KEPT);
+    all
 }
 
 /// Fly on from random places on the scouts' runs, with some inputs disturbed. Start from a single
@@ -354,7 +531,7 @@ fn test(w: &World, scouts: &[Scout]) {
                             let (lead, down) = unpack(k, t as u16, w.rom);
                             let (ways, count) = ways(&lead, down, w.slower(), w.rom, w.seen);
                             for &c in ways[..count].iter().filter(|c| c.keys & 3 == keys & 3) {
-                                done |= front::step(&lead, mask, c, w.slower(), w.rom, w.seen, w.behind, &|_, m| m, &mut |n, m| then.push((pack(&n, c.down, w.rom), m)));
+                                done |= front::step(&lead, mask, c, w.slower(), w.rom, w.seen, w.behind, &|_, m| m, &mut |n, m, _| then.push((pack(&n, c.down, w.rom), m)));
                             }
                         }
                         if missed(&n) {
@@ -402,7 +579,7 @@ fn main() {
     };
     let seen = &Contact::new(rom, Blur { plane: !flag("--exact"), ..Default::default() });
     let behind = &Behind::new(seen);
-    let mut w = World { rom, seen, behind, limit, threads, after_crash: vec![], after_goose: vec![] };
+    let mut w = World { rom, seen, behind, limit, threads, after_crash: vec![], after_goose: vec![], trace: flag("--trace") };
     if flag("--test") {
         test(&w, &read());
         return;
@@ -459,26 +636,36 @@ fn main() {
     println!("at most {limit} frames ({}.{:02}); {} windmill/wing phases; {} scouts within the limit; table ready ({:.0?})",
              limit as u32 * 427 / 25600, limit as u32 * 427 / 256 % 100, groups.len(), groups.iter().map(|g| g.1.len()).sum::<usize>(), clock.elapsed());
     let mut tables: Vec<Option<Table>> = (0..LAST + 2).map(|_| None).collect();
-    for o in 1..=LAST {
-        if o >= 3 {
-            tables[o - 2] = None;
-        }
+    let mut table = |o: usize| {
         let after = match entry[o + 1].take() {
             Some(small) => small,
             None => {
-                let mut data = std::fs::read(file(o + 1).unwrap()).unwrap();
+                let mut data = std::fs::read(file(o + 1).expect("needs --store")).unwrap();
                 let least = u16::from_le_bytes([data[BLOCK * BLOCKS], data[BLOCK * BLOCKS + 1]]);
                 data.truncate(BLOCK * BLOCKS);
                 Small { least, over: data }
             }
-        }.row();
-        tables[o] = Some(Table::new(&quiet, o, &after, !seen.blur.plane, threads));
+        };
+        let row = after.row();
+        if o == LAST {
+            entry[o + 1] = Some(after); // never stored
+        }
+        Table::new(&quiet, o, &row, !seen.blur.plane, threads)
+    };
+    for o in 1..=LAST {
+        if o >= 3 {
+            tables[o - 2] = None;
+        }
+        tables[o] = Some(table(o));
         for (g, scouts) in groups.iter_mut().filter(|g| g.0.answer.is_none()) {
             g.advance(&w, o, &tables, scouts);
             if let Some(found) = g.answer {
                 println!("  windmill {} wings {}: {} frame {}; {} leaders, {} at once ({:.0?})", g.mill, g.wings,
                          if found { "CANNOT RULE OUT a run: a leader got home by" } else { "no run; last leaders dropped on" },
-                         g.tick, g.total, g.widest, clock.elapsed());
+                         g.home.unwrap_or(g.tick), g.total, g.widest, clock.elapsed());
+                if !scouts.is_empty() {
+                    println!("  {} scouts followed all the way home behind leaders", scouts.len());
+                }
             }
         }
         let open: Vec<_> = groups.iter().map(|g| &g.0).filter(|g| g.answer.is_none()).collect();
@@ -494,4 +681,7 @@ fn main() {
     println!("RESULT for {limit} frames: {} phases ruled out, {} not ruled out, {} unfinished", count(Some(false)), count(Some(true)), count(None));
     println!("A run with a crash would need {}+ frames, and one that hits a goose {}+.", groups.iter().map(|g| g.0.crash).min().unwrap(),
              groups.iter().map(|g| g.0.goose).min().unwrap());
+    for (g, _) in groups.iter().filter(|g| w.trace && g.0.answer == Some(true)) {
+        trace(&w, g, value("--heights").as_deref(), &mut tables, &mut table);
+    }
 }
