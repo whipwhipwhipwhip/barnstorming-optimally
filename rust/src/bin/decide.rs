@@ -1,6 +1,6 @@
 //! Is there any run of at most N frames? The same question as `prove.rs`, with far fewer states.
 //!
-//!   cargo run --release --bin decide -- ROM N [--scouts FILE] [--mill M,..] [--wings W,..] [--lanes L,..] [--store DIR] [--exact [--fractions]] [--trace [--heights FILE]] [--test]
+//!   cargo run --release --bin decide -- ROM N [--scouts FILE] [--mill M,..] [--wings W,..] [--lanes L,..] [--store DIR] [--exact [--fractions]] [--trace [--heights FILE]] [--test | --test-hits [--sample N]]
 //!
 //! Follows leaders, each of which stands for itself and everything behind it (see `front.rs`). A
 //! leader is dropped only when the goose-free table shows that neither it nor anything behind it
@@ -25,7 +25,8 @@
 //!
 //! Scouts are known finishing runs. Those within the limit must stay behind some leader on every
 //! frame, or the program stops with an error. --test instead follows many disturbed versions of the
-//! scouts' runs, and checks that some leader stands for the plane on every frame.
+//! scouts' runs, and checks that some leader stands for the plane on every frame. --test-hits steers
+//! the scouts into geese, and checks the bound on runs that hit one.
 use barnstorming::{flock::*, front::*, table::*, *};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -586,6 +587,104 @@ fn test(w: &World, scouts: &[Scout]) {
              sum(0), sum(1), sum(2), sum(4));
 }
 
+/// The soonest that a real game can be finished from here, as far as a small beam search can tell.
+fn finish(rom: &Rom, from: Game) -> Option<u16> {
+    const EACH: usize = 60; // games kept for each band of heights and vertical speed
+    let band_of = |g: &Game| (g.y / 4, g.vy); // climbing or diving costs progress, so keep those apart
+    let mut layer = vec![from];
+    while !layer.is_empty() {
+        let mut next: Vec<(i32, Game)> = vec![];
+        for g in &layer {
+            for keys in 0..6 {
+                let mut n = *g;
+                n.step(rom, [0, UP, DOWN, FIRE, FIRE | UP, FIRE | DOWN][keys]);
+                if n.done {
+                    return Some(n.ticks);
+                }
+                if n.stun[0] != 0 || n.hit[0] && !n.is_barn || n.is_barn && n.hit[0] && n.barn_x >= 0x0C && n.y < 0x64
+                    || n.barns > barns_after(rom, n.obstacle as usize) + n.is_barn as u8 || n.is_barn && !n.hit[0] && n.barn_x < 0x30 {
+                    continue; // crashed, or missed a barn
+                }
+                // progress, and a little for speed
+                next.push((n.obstacle as i32 * 4096 - position(&n) as i32 * 16 + n.fx as i32 + 12 * n.vx as i32, n));
+            }
+        }
+        next.sort_unstable_by_key(|(score, n)| (band_of(n), -score, n.y, n.fy, n.plane, n.fx, n.x, n.stun));
+        next.dedup_by(|a, b| a.1 == b.1);
+        let (mut band, mut count) = ((u8::MAX, 0), 0);
+        next.retain(|(_, n)| {
+            if band_of(n) != band {
+                (band, count) = (band_of(n), 0);
+            }
+            count += 1;
+            count <= EACH
+        });
+        layer = next.into_iter().map(|n| n.1).collect();
+    }
+    None
+}
+
+/// Steer the scouts into geese. At each hit, compare the bound with what then happens: the plane must
+/// be where the bound allows, and no real finish may beat it.
+fn test_hits(w: &World, scouts: &[Scout], reach: usize, sample: usize) {
+    // every hit that a scout can be steered into by holding one direction for a while
+    let mut hits: Vec<(Game, Game)> = vec![]; // just before the hit, and just after
+    for (i, s) in scouts.iter().enumerate() {
+        let mut game = s.game;
+        let gap = if i == 0 { 1 } else { 97 };
+        for (t, &keys) in s.inputs.iter().enumerate() {
+            if t > FIRST && (t + i) % gap == 0 && game.stun == [0; 4] && !game.hit[1..].contains(&true) {
+                for (turn, fire) in [(UP, FIRE), (DOWN, FIRE), (UP, 0), (DOWN, 0)] {
+                    let mut g = game;
+                    for u in t..(t + 70).min(s.inputs.len()) {
+                        let old = g;
+                        g.step(w.rom, if u < t + 45 { turn | fire } else { s.inputs[u] });
+                        if g.done || g.stun[0] != 0 || g.hit[0] && !g.is_barn {
+                            break;
+                        }
+                        if g.hit[1..].contains(&true) {
+                            if old.vx >= 24 {
+                                hits.push((old, g));
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            game.step(w.rom, keys);
+        }
+    }
+    hits.sort_by_key(|h| (h.1.ticks, h.1.obstacle, std::cmp::Reverse(h.0.barns), h.1.y, h.1.fx, h.1.vx, h.1.mill, h.1.wings, h.1.plane));
+    hits.dedup_by_key(|h| (h.1.ticks, h.1.obstacle, position(&h.1), h.1.y / 8, h.1.wings));
+    let (all, mut i) = (hits.len(), 0);
+    hits.retain(|_| { i += 1; i * sample / all != (i - 1) * sample / all || sample >= all });
+    let next = AtomicUsize::new(0);
+    let hits = &hits;
+    let found: Vec<(i32, u16, u16, u16)> = std::thread::scope(|s| {
+        let jobs: Vec<_> = (0..w.threads).map(|_| s.spawn(|| {
+            let mut found = vec![];
+            while let Some((old, g)) = hits.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let bound = old.ticks.saturating_add(w.after_goose[old.obstacle as usize][position(old) as usize]);
+                assert!(g.y as usize <= reach, "a goose was touched at height {}, below the lowest that the bound allows", g.y);
+                let mut then = *g;
+                then.step(w.rom, 0);
+                assert!(then.vx == 16 || g.stun[1..].iter().any(|&s| s != 0), "a hit did not slow the plane to 16/16: {then:?}");
+                if let Some(end) = finish(w.rom, *g) {
+                    assert!(end >= bound, "a run hit a goose on frame {} and finished on frame {end}, but the bound says {bound}: {g:?}", g.ticks);
+                    found.push((end as i32 - bound as i32, end, bound, g.ticks));
+                }
+            }
+            found
+        })).collect();
+        jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+    });
+    let best = found.iter().min_by_key(|f| f.1).expect("no run was finished");
+    let near = found.iter().min().unwrap();
+    println!("{} of {all} goose hits tried; a finish was found for {}, none sooner than the bound", hits.len(), found.len());
+    println!("closest to the bound: finished on frame {}, {} later than the bound, after a hit on frame {}", near.1, near.0, near.3);
+    println!("fastest run found with a goose hit: {} frames, after a hit on frame {} (bound there: {})", best.1, best.3, best.2);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
@@ -652,6 +751,11 @@ fn main() {
     let places = |f: &dyn Fn(usize, i32) -> u16| -> Vec<Vec<u16>> { (0..LAST + 1).map(|o| (0..184).map(|x| f(o, x)).collect()).collect() };
     w.after_crash = places(&|o, x| (35 + around(rom, &slow[0], o, x, 37)).min(58 + around(rom, &slow[0], o, x, 53)));
     w.after_goose = places(&|o, x| 1 + around(rom, &slow[1], o, x, 3));
+
+    if flag("--test-hits") {
+        test_hits(&w, &read(), reach, value("--sample").map_or(usize::MAX / 1_000_000, |n| n.parse().unwrap()));
+        return;
+    }
 
     let mut groups: Vec<(Group, Vec<Scout>)> = (0..24u8).map(|i| (i / 8, i % 8)).filter(|&(m, w)| only("--mill", m) && only("--wings", w))
         .map(|(m, p)| (Group::open(&w, m, p), read().into_iter().filter(|s| {

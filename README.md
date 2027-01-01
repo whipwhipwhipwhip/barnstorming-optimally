@@ -107,6 +107,12 @@ uv run python python/make_scouts.py Barnstorming.bin alyosha-barnstorming.bk2 > 
 rust/target/release/decide Barnstorming.bin 1948 --scouts scouts.txt --test --exact --fractions
 ```
 
+`--test-hits` checks the bound on runs that hit a goose. It steers a known run into geese, looks for the fastest real finish after each hit, and checks that none beats the bound (about 2 minutes, plus the table):
+
+```bash
+rust/target/release/decide Barnstorming.bin 1948 --scouts scouts.txt --test-hits --sample 400
+```
+
 `bound Barnstorming.bin --hits` is a separate, simpler program. It removes the geese and works backwards from the last barn, and gives a lower bound of 1946 in about 80 seconds and 10 GB. `prove` is a stricter search still, but it runs out of memory at these limits.
 
 ## The run
