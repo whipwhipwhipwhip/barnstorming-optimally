@@ -1,6 +1,6 @@
 //! Is there any run of at most N frames? The same question as `prove.rs`, with far fewer states.
 //!
-//!   cargo run --release --bin decide -- ROM N [--scouts FILE] [--mill M,..] [--wings W,..] [--lanes L,..] [--store DIR] [--exact] [--trace [--heights FILE]] [--test]
+//!   cargo run --release --bin decide -- ROM N [--scouts FILE] [--mill M,..] [--wings W,..] [--lanes L,..] [--store DIR] [--exact [--fractions]] [--trace [--heights FILE]] [--test]
 //!
 //! Follows leaders, each of which stands for itself and everything behind it (see `front.rs`). A
 //! leader is dropped only when the goose-free table shows that neither it nor anything behind it
@@ -10,6 +10,9 @@
 //!
 //! --lanes 1,2 leaves out the geese in the other lanes. That can only make the course easier, so "no
 //! run" still holds for the real game, and each lane left out saves a lot of states.
+//!
+//! --fractions lets a leader stand only for planes with the same fraction of a pixel. It is stricter
+//! still: it stops leaders from gaining most of a pixel for free where one obstacle follows another.
 //!
 //! --store keeps the slow first part of the table in a folder (3.5 GB) and reuses it. Empty the
 //! folder if the solver changes.
@@ -44,7 +47,7 @@ struct Table {
 }
 
 impl Table {
-    fn new(rom: &Rom, o: usize, after: &Row, exact: bool, threads: usize) -> Table {
+    fn new(rom: &Rom, o: usize, after: &Row, exact: bool, same: bool, threads: usize) -> Table {
         let mut rows: [Vec<Small>; 2] = [vec![], vec![]];
         solve(rom, o, after, 16, false, threads, |x, inside, clear| {
             for (touched, row) in [(0, clear), (1, inside)] {
@@ -52,24 +55,25 @@ impl Table {
                 while rows[touched].len() < x {
                     rows[touched].push(Small { least: NONE, over: vec![] }); // too late to be counted
                 }
-                rows[touched].push(Small::new(&fold(row, exact, threads), threads));
+                rows[touched].push(Small::new(&fold(row, exact, same, threads), threads));
             }
         });
-        // take in the best of everything further back, whatever its fraction
+        // take in the best of everything further back, whatever its fraction; or with `same`, of the
+        // places a whole number of pixels back, which are in the same quarter
         for list in &mut rows {
+            let (kinds, last) = if same { (PARTS, 0) } else { (1, RUNS * (PARTS - 1)) };
             let mut behind: Row = vec![];
             for row in list.iter_mut().rev().filter(|r| !r.over.is_empty()) {
-                behind.resize(row.over.len() / PARTS, NONE);
-                let size = behind.len().div_ceil(threads * RUNS) * RUNS;
+                behind.resize(row.over.len() / PARTS * kinds, NONE);
+                let size = (row.over.len() / PARTS).div_ceil(threads * RUNS) * RUNS;
                 let least = row.least.min(*behind.iter().min().unwrap());
                 std::thread::scope(|s| {
-                    for (over, behind) in row.over.chunks_mut(size * PARTS).zip(behind.chunks_mut(size)) {
+                    for (over, behind) in row.over.chunks_mut(size * PARTS).zip(behind.chunks_mut(size * kinds)) {
                         let was = row.least;
-                        s.spawn(move || for (over, behind) in over.chunks_mut(RUNS * PARTS).zip(behind.chunks_mut(RUNS)) {
-                            let last = RUNS * (PARTS - 1);
+                        s.spawn(move || for (over, behind) in over.chunks_mut(RUNS * PARTS).zip(behind.chunks_mut(RUNS * kinds)) {
                             for i in 0..RUNS * PARTS {
                                 let v = if over[i] == 255 { NONE } else { was + over[i] as u16 };
-                                over[i] = (v.min(behind[i % RUNS]) - least).min(255) as u8;
+                                over[i] = (v.min(behind[i % (RUNS * kinds)]) - least).min(255) as u8;
                                 if i >= last {
                                     behind[i - last] = behind[i - last].min(v);
                                 }
@@ -101,8 +105,8 @@ impl Table {
 }
 
 /// The best value over this quarter of a pixel and those behind it, and over the plane's pictures
-/// unless `exact`.
-fn fold(row: &Row, exact: bool, threads: usize) -> Row {
+/// unless `exact`. With `same`, over this quarter only.
+fn fold(row: &Row, exact: bool, same: bool, threads: usize) -> Row {
     let speeds = 38 - SLOWEST;
     let mut out = vec![NONE; if exact { 36 } else { 12 } * speeds * PARTS * RUNS];
     let per = out.len() / RUNS / PARTS;
@@ -118,7 +122,7 @@ fn fold(row: &Row, exact: bool, threads: usize) -> Row {
                             out[fx * PARTS / 16 * RUNS..][..RUNS].iter_mut().zip(part).for_each(|(o, &v)| *o = (*o).min(v));
                         }
                     }
-                    for i in RUNS..RUNS * PARTS {
+                    for i in RUNS..if same { 0 } else { RUNS * PARTS } {
                         out[i] = out[i].min(out[i - RUNS]);
                     }
                 }
@@ -178,6 +182,7 @@ struct World<'a> {
     after_crash: Vec<Vec<u16>>,
     after_goose: Vec<Vec<u16>>,
     trace: bool,
+    same: bool, // does a leader only stand for games with the same fraction of a pixel?
 }
 
 impl World<'_> {
@@ -208,7 +213,7 @@ fn expand(w: &World, layer: &[Vec<Leader>], tick: u16, tables: &[Option<Table>])
                         let (g, down) = unpack(packed, tick - 1, w.rom);
                         let (ways, count) = ways(&g, down, w.slower(), w.rom, w.seen);
                         for &c in &ways[..count] {
-                            if front::step(&g, mask, c, w.slower(), w.rom, w.seen, w.behind, &before, &mut |n, m, _| {
+                            if front::step(&g, mask, c, w.slower(), w.same, w.rom, w.seen, w.behind, &before, &mut |n, m, _| {
                                 let m = table(&n).alive(&n, m, w.limit - tick);
                                 if m != 0 {
                                     let k = pack(&n, c.down, w.rom);
@@ -220,7 +225,7 @@ fn expand(w: &World, layer: &[Vec<Leader>], tick: u16, tables: &[Option<Table>])
                         }
                     }
                 }
-                out.iter_mut().for_each(thin);
+                out.iter_mut().for_each(|l| thin(l, w.same));
                 out
             })).collect();
             jobs.into_iter().map(|j| j.join().unwrap()).collect()
@@ -230,7 +235,7 @@ fn expand(w: &World, layer: &[Vec<Leader>], tick: u16, tables: &[Option<Table>])
                 let parts = &parts;
                 s.spawn(move || {
                     parts.iter().for_each(|p| all.extend(&p[t]));
-                    thin(all);
+                    thin(all, w.same);
                 });
             }
         });
@@ -260,7 +265,7 @@ impl Group {
             assert!(unpack(k, FIRST as u16, w.rom) == (g, false), "packing changed a state");
             shards[shard(k, w.threads)].push((k, mask));
         }
-        shards.iter_mut().for_each(thin);
+        shards.iter_mut().for_each(|l| thin(l, w.same));
         let saved = if w.trace { vec![(FIRST as u16, shards.clone())] } else { vec![] };
         Group { mill, wings, tick: FIRST as u16, layer: shards, total: 0, widest: 0, crash: u16::MAX, goose: u16::MAX, saved, home: None, answer: None }
     }
@@ -301,7 +306,7 @@ impl Group {
                     continue;
                 }
                 let (g, height) = settled(s.game, w.rom, w.seen);
-                assert!(self.layer.iter().flatten().any(|l| stands_for(l, w.slower(), &g, height, tick, w.rom)), "no leader stands for a scout at frame {tick}");
+                assert!(self.layer.iter().flatten().any(|l| stands_for(l, w.slower(), w.same, &g, height, tick, w.rom)), "no leader stands for a scout at frame {tick}");
             }
             if found && self.home.is_none() {
                 self.home = Some(tick);
@@ -442,7 +447,7 @@ fn before(w: &World, layer: &[Vec<Leader>], t: u16, last: bool, goals: &[Node], 
                 let (ways, count) = ways(&g, down, w.slower(), w.rom, w.seen);
                 for &way in &ways[..count] {
                     let mut hit = false;
-                    let done = front::step(&g, mask, way, w.slower(), w.rom, w.seen, w.behind, alive, &mut |n, part, _| {
+                    let done = front::step(&g, mask, way, w.slower(), w.same, w.rom, w.seen, w.behind, alive, &mut |n, part, _| {
                         hit |= index.get(&pack(&n, way.down, w.rom)).is_some_and(|l| l.iter().any(|&i| part >> goals[i].y & 1 != 0));
                     });
                     if !(hit || last && done) {
@@ -450,7 +455,7 @@ fn before(w: &World, layer: &[Vec<Leader>], t: u16, last: bool, goals: &[Node], 
                     }
                     for y in (0..128).filter(|y| mask >> y & 1 != 0) {
                         let mut best: Option<Node> = None;
-                        let done = front::step(&g, 1 << y, way, w.slower(), w.rom, w.seen, w.behind, alive, &mut |n, part, lost| {
+                        let done = front::step(&g, 1 << y, way, w.slower(), w.same, w.rom, w.seen, w.behind, alive, &mut |n, part, lost| {
                             for &i in index.get(&pack(&n, way.down, w.rom)).into_iter().flatten() {
                                 let cost = goals[i].cost + lost;
                                 if part >> goals[i].y & 1 != 0 && best.map_or(true, |b| cost < b.cost) {
@@ -477,16 +482,16 @@ fn before(w: &World, layer: &[Vec<Leader>], t: u16, last: bool, goals: &[Node], 
 }
 
 /// Fly on from random places on the scouts' runs, with some inputs disturbed. Start from a single
-/// leader, step only the leaders that stand for this game, and check that there always is one.
+/// leader, up to 9 pixels ahead of the plane in three flights out of four, step only the leaders that stand for this game, and check that there always is one.
 fn test(w: &World, scouts: &[Scout]) {
     const TRIES: usize = 60;
     const FRAMES: usize = 200;
     // Left a barn without counting it: such a run is far too slow (`exclusions.rs`).
     let missed = |g: &Game| g.barns > barns_after(w.rom, g.obstacle as usize) + g.is_barn as u8;
     let next = AtomicUsize::new(0);
-    let count: Vec<[u64; 4]> = std::thread::scope(|s| {
+    let count: Vec<[u64; 5]> = std::thread::scope(|s| {
         let jobs: Vec<_> = (0..w.threads).map(|_| s.spawn(|| {
-            let (mut sums, mut seed) = ([0u64; 4], 0u128);
+            let (mut sums, mut seed) = ([0u64; 5], 0u128);
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(scout) = scouts.get(i) else { return sums };
@@ -507,7 +512,25 @@ fn test(w: &World, scouts: &[Scout]) {
                     if game.done || g.vx < 24 || g.stun != [0; 4] || g.hit[1..].contains(&true) || missed(&g) {
                         continue;
                     }
-                    let mut set = vec![(pack(&g, false, w.rom), height)];
+                    let by = random(4).min(1) * random(10);
+                    let fx = if by == 0 || w.same { g.fx } else { random(16) as u8 };
+                    // thinning a list must leave something that stands for every state in it
+                    let mut list: Vec<Leader> = (0..40).filter_map(|_| {
+                        let (by, fx, y) = (random(4) as u8, random(16) as u8, random(4));
+                        let n = ahead(&Game { fx, ..g }, by, fx, w.same, w.rom)?;
+                        Some((pack(&n, false, w.rom), 1 << y | 1 << random(4)))
+                    }).collect();
+                    let all = list.clone();
+                    thin(&mut list, w.same);
+                    for (k, mask) in all {
+                        let (n, _) = unpack(k, start as u16, w.rom);
+                        for bit in (0..4).map(|y| 1 << y).filter(|b| mask & b != 0) {
+                            assert!(list.iter().any(|l| stands_for(l, w.slower(), w.same, &n, bit, start as u16, w.rom)), "thinning lost a state: no leader stands for {n:?}");
+                        }
+                    }
+                    let Some(lead) = ahead(&g, by as u8, fx, w.same, w.rom) else { continue };
+                    let mut set = vec![(pack(&lead, false, w.rom), height)];
+                    sums[4] += (by > 0) as u64;
                     // release the button for a while, and hold another direction for a while
                     let (slow, turn) = (start + random(80), start + random(80));
                     let (slow, turn) = (slow..slow + random(30), turn..turn + random(12));
@@ -531,7 +554,7 @@ fn test(w: &World, scouts: &[Scout]) {
                             let (lead, down) = unpack(k, t as u16, w.rom);
                             let (ways, count) = ways(&lead, down, w.slower(), w.rom, w.seen);
                             for &c in ways[..count].iter().filter(|c| c.keys & 3 == keys & 3) {
-                                done |= front::step(&lead, mask, c, w.slower(), w.rom, w.seen, w.behind, &|_, m| m, &mut |n, m, _| then.push((pack(&n, c.down, w.rom), m)));
+                                done |= front::step(&lead, mask, c, w.slower(), w.same, w.rom, w.seen, w.behind, &|_, m| m, &mut |n, m, _| then.push((pack(&n, c.down, w.rom), m)));
                             }
                         }
                         if missed(&n) {
@@ -545,8 +568,8 @@ fn test(w: &World, scouts: &[Scout]) {
                         if game.is_barn && if game.hit[0] { game.y < 0x64 && game.barn_x >= 0x0C } else { game.barn_x < 0x30 } {
                             break; // about to crash, or missed a barn
                         }
-                        thin(&mut then);
-                        then.retain(|l| stands_for(l, w.slower(), &n, height, t as u16 + 1, w.rom));
+                        thin(&mut then, w.same);
+                        then.retain(|l| stands_for(l, w.slower(), w.same, &n, height, t as u16 + 1, w.rom));
                         assert!(!then.is_empty(), "run {i} frame {t}, started at {start}: no leader stands for\n{n:?}\nfrom {before:?}");
                         set = then;
                         sums[0] += 1;
@@ -559,8 +582,8 @@ fn test(w: &World, scouts: &[Scout]) {
         jobs.into_iter().map(|j| j.join().unwrap()).collect()
     });
     let sum = |i: usize| count.iter().map(|c| c[i]).sum::<u64>();
-    println!("a leader stood for the plane on all {} frames flown; {} flights got home; {} frames were too slow for a goose that was due",
-             sum(0), sum(1), sum(2));
+    println!("a leader stood for the plane on all {} frames flown; {} flights got home; {} frames were too slow for a goose that was due; {} flights started behind their leader",
+             sum(0), sum(1), sum(2), sum(4));
 }
 
 fn main() {
@@ -579,7 +602,8 @@ fn main() {
     };
     let seen = &Contact::new(rom, Blur { plane: !flag("--exact"), ..Default::default() });
     let behind = &Behind::new(seen);
-    let mut w = World { rom, seen, behind, limit, threads, after_crash: vec![], after_goose: vec![], trace: flag("--trace") };
+    let mut w = World { rom, seen, behind, limit, threads, after_crash: vec![], after_goose: vec![], trace: flag("--trace"), same: flag("--fractions") };
+    assert!(!w.same || !w.slower(), "--fractions needs --exact");
     if flag("--test") {
         test(&w, &read());
         return;
@@ -636,6 +660,7 @@ fn main() {
     println!("at most {limit} frames ({}.{:02}); {} windmill/wing phases; {} scouts within the limit; table ready ({:.0?})",
              limit as u32 * 427 / 25600, limit as u32 * 427 / 256 % 100, groups.len(), groups.iter().map(|g| g.1.len()).sum::<usize>(), clock.elapsed());
     let mut tables: Vec<Option<Table>> = (0..LAST + 2).map(|_| None).collect();
+    let same = w.same;
     let mut table = |o: usize| {
         let after = match entry[o + 1].take() {
             Some(small) => small,
@@ -650,7 +675,7 @@ fn main() {
         if o == LAST {
             entry[o + 1] = Some(after); // never stored
         }
-        Table::new(&quiet, o, &row, !seen.blur.plane, threads)
+        Table::new(&quiet, o, &row, !seen.blur.plane, same, threads)
     };
     for o in 1..=LAST {
         if o >= 3 {

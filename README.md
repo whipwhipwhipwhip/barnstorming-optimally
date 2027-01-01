@@ -4,13 +4,16 @@ Investigations into a (hopefully provable) optimum for Barnstorming (Atari 2600,
 
 **The question:** in Game 1, without the barn-clipping glitch, what is the lowest in-game time that any inputs can produce?
 
-**So far: between 1948 and 1951 frames, or 32.49 to 32.54.** The best glitchless run we knew of before was Alyosha's 2017 tool-assisted run, at [32.69](https://tasvideos.org/3545M).
+**Answer: 1948 frames, or 32.49, if our simulator and search are right.** `runs/1948.txt` finishes in that time, and an exhaustive search finds that nothing finishes sooner. This is a computer search with a lot of checks, not a formal proof. The best glitchless run we knew of before was Alyosha's 2017 tool-assisted run, at [32.69](https://tasvideos.org/3545M).
 
 ## Status
 
-Early days. The repo can replay that run in [stable-retro](https://github.com/Farama-Foundation/stable-retro) from its BizHawk movie file and log the console's RAM on every frame. The replay finishes with 32.69 on the in-game clock.
+| Claim | Evidence |
+|---|---|
+| 32.49 is possible | The run finishes in 32.49 in [stable-retro](https://github.com/Farama-Foundation/stable-retro), from power-on and with controller inputs only. It has not been tried in BizHawk yet. |
+| Nothing is faster | A search over every start and input in our own simulator. The simulator matches stable-retro in every test so far. |
 
-It also has a Python simulator of the game (`python/sim.py`), which matches stable-retro in every test so far. Nothing has been compared with BizHawk yet beyond the final time.
+The result is for Game 1 at difficulty B, with the switches left alone and inputs that change once per frame. It allows any starting position of the windmill, goose wings and plane that earlier play can set up.
 
 ## Layout
 
@@ -79,60 +82,60 @@ uv run python python/check_sim.py Barnstorming.bin alyosha-barnstorming.bk2 --ru
 uv run python python/check_collisions.py Barnstorming.bin alyosha-barnstorming.bk2 --rust
 ```
 
-## The lower bound so far
+## Why nothing is faster
 
 No run without the barn glitch can finish in fewer than **1948 frames (32.49)**, if the simulator is right.
 
 ```bash
-rust/target/release/bound Barnstorming.bin --hits
+rust/target/release/decide Barnstorming.bin 1947 --lanes 1,2
 rust/target/release/exclusions Barnstorming.bin
-rust/target/release/decide Barnstorming.bin 1948 --lanes 1,2
 ```
 
-- `bound` removes the geese and works backwards from the last barn, finding the exact fewest frames left from every state. `--hits` also lets a goose hit happen on any frame, which covers runs that hit geese. It takes about 80 seconds and 10 GB of memory. Without `--hits` it also rebuilds a best run in the simulator, and `--no-windmills` leaves only the barns.
-  That gives 1946.
+- `decide` follows every possible run frame by frame, and finds none that finishes within 1947 frames, from any of the 24 windmill and goose wing phases. To keep that manageable, one state (a "leader") stands for every plane behind it. That can only make the course easier, and so can leaving out the highest lane of geese (`--lanes 1,2`), so "no run" still holds for the real game. Runs that hit a goose are bounded separately, and need at least 1950 frames. This takes about 3 minutes and 5 GB, plus a minute or so to build its table.
 - `exclusions` shows that runs that crash need at least 1951 frames, and runs that miss a barn at least 2069.
-- `decide` brings the geese back, and follows every possible run frame by frame. To keep that manageable, one state stands for every plane behind it. That can only make the course easier, so the first frame on which any state gets home is a lower bound. Leaving out the highest lane of geese (`--lanes 1,2`) also only makes it easier. From each of the 24 windmill and goose wing phases, nothing gets home before frame 1948. This takes about 6 minutes and 6 GB.
 
-`decide --exact` is stricter: it also keeps track of the plane's exact speed and picture.
+`decide` has two stricter modes, which cost more:
+
+- `--exact` also keeps track of the plane's exact speed and picture. It rules out 1947 for all 24 phases too (7 minutes, 11 GB).
+- `--exact --fractions` also lets a leader stand only for planes with the same fraction of a pixel. Without it, a leader can gain most of a pixel for free where one obstacle follows another.
+
+To check the search itself, all three modes follow the real 1948-frame run and confirm that a leader stands for it on every frame. `--test` does the same for about 3 million frames of disturbed flights, made from a few hundred known runs:
 
 ```bash
-mkdir -p store
-rust/target/release/decide Barnstorming.bin 1948 --lanes 1,2 --store store --exact
+rust/target/release/decide Barnstorming.bin 1948 --mill 2 --wings 4 --lanes 1,2 --scouts runs/1948.txt
+uv run python python/make_scouts.py Barnstorming.bin alyosha-barnstorming.bk2 > scouts.txt
+rust/target/release/decide Barnstorming.bin 1948 --scouts scouts.txt --test --exact --fractions
 ```
 
-This rules out 1948 frames for 21 of the 24 phases, in about 26 minutes and 12 GB. The three left all start with the wings in phase 4, one for each windmill phase, so the overall bound is still 1948. Putting the highest lane of geese back does not rule out windmill 0 or 1 either; windmill 2 needed more than 16 GB. A state getting home is not a real run: it only means that this method cannot rule one out.
+`bound Barnstorming.bin --hits` is a separate, simpler program. It removes the geese and works backwards from the last barn, and gives a lower bound of 1946 in about 80 seconds and 10 GB. `prove` is a stricter search still, but it runs out of memory at these limits.
 
-`prove` is a stricter search still, but it runs out of memory at these limits.
+## The run
 
-## The best run so far
-
-`runs/1951.txt` finishes in **1951 frames (32.54)**. To fly it in stable-retro, from power-on and with controller inputs only:
+`runs/1948.txt` finishes in **1948 frames (32.49)**. To fly it in stable-retro, from power-on and with controller inputs only:
 
 ```bash
-uv run python python/verify_run.py Barnstorming.bin runs/1951.txt --png final.png
+uv run python python/verify_run.py Barnstorming.bin runs/1948.txt --png final.png
 ```
 
-`runs/1951_inputs.txt` lists its inputs from power-on, one frame per line.
+`runs/1948_inputs.txt` lists its inputs from power-on, one frame per line.
 
-`runs/1951.bk2` is the same run as a BizHawk movie. It replays to 32.54 in stable-retro, but has not been tried in BizHawk yet. It was made from the text file, with the settings copied from Alyosha's movie:
+`runs/1948.bk2` is the same run as a BizHawk movie. It replays to 32.49 in stable-retro, but has not been tried in BizHawk yet. It was made from the text file, with the settings copied from Alyosha's movie:
 
 ```bash
-uv run python python/make_bk2.py Barnstorming.bin runs/1951.txt alyosha-barnstorming.bk2 runs/1951.bk2
-uv run python python/replay_bk2.py Barnstorming.bin runs/1951.bk2 --expect 32.54
+uv run python python/make_bk2.py Barnstorming.bin runs/1948.txt alyosha-barnstorming.bk2 runs/1948.bk2
+uv run python python/replay_bk2.py Barnstorming.bin runs/1948.bk2 --expect 32.49
 ```
 
 The run was found with:
 
 ```bash
 mkdir -p store
-rust/target/release/decide Barnstorming.bin 1949 --mill 2 --wings 2 --lanes 1,2 --exact --store store --trace --heights near.txt
-rust/target/release/search Barnstorming.bin 1951 --start 2,2,2 --beam 600000 --near near.txt --save found.txt
+rust/target/release/decide Barnstorming.bin 1948 --mill 2 --wings 4 --lanes 1,2 --exact --fractions --store store --trace
 ```
 
-The first command works out the most promising flight, which is not quite possible in the real game. The second searches the real game close to it. They need up to 17 GB of memory, and `store` takes 3.5 GB of disk. An earlier run of 1952 frames (`runs/1952.txt`) came from a search without that guide: `search Barnstorming.bin 1959 --beam 600000`.
+`--trace` works back from the first leader home and prints its flight. This one gave up nothing that a real plane could not do, so it was a real run, and it also misses the geese in the lane that was left out. It takes about 8 minutes and 13 GB, and `store` takes 3.5 GB of disk.
 
-`--beam` keeps only the most promising states, so finding nothing faster does not prove that nothing is. Without `--beam` the search is exhaustive, but it currently runs out of memory.
+Two slower runs came first, and are kept in `runs/`: 1952 frames from a beam search (`search Barnstorming.bin 1959 --beam 600000`), and 1951 from a beam search close to a traced flight (`search --near`). A beam search keeps only the most promising states, so finding nothing faster does not prove that nothing is.
 
 ## Known RAM addresses
 

@@ -15,6 +15,11 @@
 //! move on, extra leaders are sent out that slow down on that schedule (`down`). All others speed
 //! up whenever they can. This needs the plane's picture to be forgotten.
 //!
+//! With `same`, a leader only stands for games a whole number of pixels behind, which have the same
+//! fraction of a pixel. That matters where one obstacle gives way to the next: whole pixels of
+//! overshoot are lost there but the fraction is kept, so a game 1/16 behind can come out 15/16 ahead.
+//! Without `same` a leader may use that for free.
+//!
 //! Games that touch a goose are left out. They drop to 16/16 px per frame, and `decide.rs` bounds
 //! them separately.
 use crate::{flock::*, *};
@@ -45,8 +50,9 @@ fn pair(rom: &Rom, x: u8, group: u8) -> u8 {
 }
 
 /// The game `back` pixels behind the leader, with the most progress on that pixel. None if there
-/// is no such game: the obstacle or a goose would not have appeared yet.
-pub fn follower(g: &Game, back: i32, rom: &Rom) -> Option<Game> {
+/// is no such game: the obstacle or a goose would not have appeared yet. With `same`, the game has
+/// the leader's fraction.
+pub fn follower(g: &Game, back: i32, same: bool, rom: &Rom) -> Option<Game> {
     let mut n = *g;
     if back == 0 {
         return Some(n);
@@ -56,7 +62,9 @@ pub fn follower(g: &Game, back: i32, rom: &Rom) -> Option<Game> {
         return None;
     }
     place(&mut n, at as u8);
-    n.fx = 15;
+    if !same {
+        n.fx = 15;
+    }
     for i in (1..4).filter(|&i| g.x[i] != 0) {
         let x = g.x[i] as i32 + back;
         if x > 0xA0 {
@@ -66,6 +74,23 @@ pub fn follower(g: &Game, back: i32, rom: &Rom) -> Option<Game> {
         n.copies[i] = pair(rom, n.x[i], n.group[i]);
     }
     Some(n)
+}
+
+/// A leader `by` pixels ahead of this game, with the given fraction, that stands for it. None if
+/// there cannot be one: the obstacle or a goose would have left. Used to test `step`.
+pub fn ahead(g: &Game, by: u8, fx: u8, same: bool, rom: &Rom) -> Option<Game> {
+    let mut n = Game { fx, ..*g };
+    // a barn that is not touched in time is missed
+    let first = if g.is_barn && !g.hit[0] { 0x30 } else { 0 };
+    if by == 0 && fx < g.fx || position(g) < by + first {
+        return None;
+    }
+    place(&mut n, position(g) - by);
+    for i in (1..4).filter(|&i| g.x[i] != 0) {
+        n.x[i] = g.x[i].checked_sub(by).filter(|&x| x > 0)?;
+        n.copies[i] = pair(rom, n.x[i], n.group[i]);
+    }
+    (follower(&n, by as i32, same, rom).map(|f| Game { fx: g.fx, ..f }) == Some(*g)).then_some(n)
 }
 
 /// For each plane picture and barn position: the heights, not under the roof, that may touch the
@@ -153,14 +178,14 @@ pub fn ways(g: &Game, down: bool, slower: bool, rom: &Rom, seen: &Contact) -> ([
 /// or any that it stands for, can still finish in time. `out` also gets the progress given up on
 /// this frame, in sixteenths of a pixel. Returns true if the last barn counts.
 #[allow(clippy::too_many_arguments)]
-pub fn step(g: &Game, mask: u128, way: Way, slower: bool, rom: &Rom, seen: &Contact, behind: &Behind,
+pub fn step(g: &Game, mask: u128, way: Way, slower: bool, same: bool, rom: &Rom, seen: &Contact, behind: &Behind,
             alive: &impl Fn(&Game, u128) -> u128, out: &mut impl FnMut(Game, u128, i32)) -> bool {
     debug_assert!(g.vx >= 0x18 && g.stun == [0; 4] && !g.hit[1..].contains(&true));
     let Way { keys, vx, .. } = way;
     let speed = vx - if keys & 3 != 0 { vx >> 4 } else { 0 };
     let mut done = false;
     for back in 0.. {
-        let Some(from) = follower(g, back, rom) else { break };
+        let Some(from) = follower(g, back, same, rom) else { break };
         let m = alive(&from, mask);
         if m == 0 {
             break;
@@ -169,9 +194,9 @@ pub fn step(g: &Game, mask: u128, way: Way, slower: bool, rom: &Rom, seen: &Cont
         let unsure = from.hit[0] && waited && from.barn_x < 0x30;
         let mut plain = false;
         // The games on this pixel can move a few distances. Take the best game for each: at the
-        // slowest, 23/16, a game moves at least 1 pixel.
+        // slowest, 23/16, a game moves at least 1 pixel. With the same fraction there is only one.
         let most = (speed + from.fx) >> 4;
-        let least = if slower { 1 } else { speed >> 4 };
+        let least = if same { most } else if slower { 1 } else { speed >> 4 };
         for dx in (least..=most).rev() {
             let run = if dx == most { speed + from.fx } else { dx * 16 + 15 };
             let lost = back * 16 + (speed + g.fx) as i32 - run as i32;
@@ -259,15 +284,16 @@ pub fn unpack(mut k: u128, tick: u16, rom: &Rom) -> (Game, bool) {
 }
 
 /// Drop every height that a leader further ahead already stands for.
-pub fn thin(list: &mut Vec<Leader>) {
+pub fn thin(list: &mut Vec<Leader>, same: bool) {
     list.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-    let (mut key, mut covered) = (u128::MAX, 0);
+    let (mut key, mut covered) = (u128::MAX, [0; 16]); // by fraction, if that matters
     list.retain_mut(|(k, mask)| {
         if *k >> 12 != key {
-            (key, covered) = (*k >> 12, 0);
+            (key, covered) = (*k >> 12, [0; 16]);
         }
-        *mask &= !covered;
-        covered |= *mask;
+        let covered = &mut covered[if same { *k as usize & 15 } else { 0 }];
+        *mask &= !*covered;
+        *covered |= *mask;
         *mask != 0
     });
     // `retain_mut` can leave the same state twice, with different heights: join those
@@ -275,9 +301,9 @@ pub fn thin(list: &mut Vec<Leader>) {
 }
 
 /// Does this leader stand for the game, at this height?
-pub fn stands_for(l: &Leader, slower: bool, g: &Game, height: u128, tick: u16, rom: &Rom) -> bool {
+pub fn stands_for(l: &Leader, slower: bool, same: bool, g: &Game, height: u128, tick: u16, rom: &Rom) -> bool {
     let (lead, _) = unpack(l.0, tick, rom);
-    let same = if slower && g.vx <= lead.vx { Game { vx: lead.vx, ..*g } } else { *g };
-    let (a, b) = (pack(&lead, false, rom), pack(&same, false, rom));
-    l.1 & height != 0 && a >> 12 == b >> 12 && a >= b
+    let like = if slower && g.vx <= lead.vx { Game { vx: lead.vx, ..*g } } else { *g };
+    let (a, b) = (pack(&lead, false, rom), pack(&like, false, rom));
+    l.1 & height != 0 && a >> 12 == b >> 12 && a >= b && (!same || a & 15 == b & 15)
 }
