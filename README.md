@@ -94,7 +94,16 @@ rust/target/release/decide Barnstorming.bin 1948 --lanes 1,2
 - `exclusions` shows that runs that crash need at least 1951 frames, and runs that miss a barn at least 2069.
 - `decide` brings the geese back, and follows every possible run frame by frame. To keep that manageable, one state stands for every plane behind it. That can only make the course easier, so the first frame on which any state gets home is a lower bound. Leaving out the highest lane of geese (`--lanes 1,2`) also only makes it easier. From each of the 24 windmill and goose wing phases, nothing gets home before frame 1948. This takes about 6 minutes and 6 GB.
 
-`decide --exact` is stricter: it also keeps track of the plane's exact speed and picture. For the one phase tried so far (windmill 2, wings 2) it raises the bound to 1949. `prove` is a stricter search still, but it runs out of memory at these limits.
+`decide --exact` is stricter: it also keeps track of the plane's exact speed and picture.
+
+```bash
+mkdir -p store
+rust/target/release/decide Barnstorming.bin 1948 --lanes 1,2 --store store --exact
+```
+
+This rules out 1948 frames for 21 of the 24 phases, in about 26 minutes and 12 GB. The three left all start with the wings in phase 4, one for each windmill phase, so the overall bound is still 1948. Putting the highest lane of geese back does not rule out windmill 0 or 1 either; windmill 2 needed more than 16 GB. A state getting home is not a real run: it only means that this method cannot rule one out.
+
+`prove` is a stricter search still, but it runs out of memory at these limits.
 
 ## The best run so far
 
