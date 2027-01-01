@@ -28,11 +28,21 @@ pub fn index(g: &Game) -> usize {
     block(g.plane as usize, phase, g.vx as usize) + cell(g.fx as usize, vy, g.fy as usize) + g.y as usize - Y0
 }
 
+/// Inputs beyond one ordinary joystick read per frame.
+#[derive(Clone, Copy, Default)]
+pub struct Extra {
+    /// Up and down held together, which a real joystick cannot do.
+    pub opposite: bool,
+    /// The button may change within a frame. In play the game reads it three times: for the speed,
+    /// then for the plane's picture, then for the sound. So the picture no longer follows the speed.
+    pub mid_frame: bool,
+}
+
 /// Fill one row (all states at one position): one frame plus the best of the reachable states.
 /// `from(dx)` is the row that a move of dx pixels leads to. Then `contact` is called as
 /// contact(plane, windmill picture, position in the row, values by height).
 pub fn fill<'a>(out: &mut Row, from: impl Fn(usize) -> &'a Row, contact: impl Fn(usize, usize, usize, &mut [u16]) + Sync,
-            floor: usize, opposite: bool, threads: usize) {
+            floor: usize, extra: Extra, threads: usize) {
     let hits = floor < 24;
     let next: [&Row; 4] = [from(1), from(1), from(2), from(3)];
     let (next, contact) = (&next, &contact);
@@ -47,7 +57,7 @@ pub fn fill<'a>(out: &mut Row, from: impl Fn(usize) -> &'a Row, contact: impl Fn
                     if b % NVX + VX0 < floor {
                         continue; // not needed
                     }
-                    fill_block(b, chunk, next, None, hits, opposite);
+                    fill_block(b, chunk, next, None, hits, extra);
                     for (i, run) in chunk.chunks_mut(NY).enumerate() {
                         contact(b / NVX / 12, b / NVX % 12 / 4, b * BLOCK + i * NY, run);
                     }
@@ -74,7 +84,7 @@ pub fn fill<'a>(out: &mut Row, from: impl Fn(usize) -> &'a Row, contact: impl Fn
         for job in jobs {
             s.spawn(move || {
                 for (b, chunk) in job {
-                    fill_block(b, chunk, next, Some(still), hits, opposite);
+                    fill_block(b, chunk, next, Some(still), hits, extra);
                     for (i, run) in chunk.chunks_mut(NY).enumerate() {
                         contact(b / NVX / 12, b / NVX % 12 / 4, b * BLOCK + i * NY, run);
                     }
@@ -86,13 +96,17 @@ pub fn fill<'a>(out: &mut Row, from: impl Fn(usize) -> &'a Row, contact: impl Fn
 
 /// `still` holds this row's own states at speed 16, for moves of 0 pixels. If it is given, only
 /// the states with fx = 0 are filled.
-pub fn fill_block(b: usize, out: &mut [u16], next: &[&Row; 4], still: Option<&Row>, hits: bool, opposite: bool) {
+pub fn fill_block(b: usize, out: &mut [u16], next: &[&Row; 4], still: Option<&Row>, hits: bool, extra: Extra) {
     let (vx, phase, plane) = (b % NVX + VX0, b / NVX % 12, b / NVX / 12);
     let f = (phase + 1) % 4; // the coming frame, modulo 4
     let even = f % 2 == 0;
     let mill = (phase / 4 + (f == 0) as usize) % 3;
     out.fill(NONE);
-    for (fire, hit) in [(true, false), (false, false), (true, true), (false, true)] {
+    for (fire, hit, turn) in [(true, false), (false, false), (true, true), (false, true)].into_iter().flat_map(|(f, h)| [(f, h, f), (f, h, !f)]) {
+        // `turn`: the button when it is read for the picture
+        if turn != fire && !(extra.mid_frame && even) {
+            continue;
+        }
         if !even && !fire || hit && !hits {
             continue; // the button is only read on even frames
         }
@@ -103,10 +117,10 @@ pub fn fill_block(b: usize, out: &mut [u16], next: &[&Row; 4], still: Option<&Ro
             (_, false) => (vx - 1).max(0x18),
         };
         let vx = if hit { 16 } else { vx };
-        let plane = (plane + (even && (fire || f == 0)) as usize) % 3;
+        let plane = (plane + (even && (turn || f == 0)) as usize) % 3;
         let base = block(plane, mill * 4 + f, vx);
         for fx in 0..if still.is_some() { 1 } else { 16 } {
-            for (moving, dirs) in [(false, &[0i32][..]), (true, if opposite { &[-1, 1, 0] } else { &[-1, 1] })] {
+            for (moving, dirs) in [(false, &[0i32][..]), (true, if extra.opposite { &[-1, 1, 0] } else { &[-1, 1] })] {
                 let run = vx - if moving { vx >> 4 } else { 0 } + fx;
                 let row = match (run >> 4, still) {
                     (0, None) => continue,
@@ -145,7 +159,7 @@ pub fn fill_block(b: usize, out: &mut [u16], next: &[&Row; 4], still: Option<&Ro
 
 /// Work back through obstacle o, given the frames left on arriving at the next one. Returns the
 /// frames left on arriving at o. `visit(x, inside, clear)` sees each row as it is finished.
-pub fn solve(rom: &Rom, o: usize, after: &Row, floor: usize, opposite: bool, threads: usize,
+pub fn solve(rom: &Rom, o: usize, after: &Row, floor: usize, extra: Extra, threads: usize,
          mut visit: impl FnMut(usize, Option<&Row>, Option<&Row>)) -> Row {
     let empty = || vec![NONE; BLOCK * BLOCKS];
     let barn = rom.course[o] == 2;
@@ -169,7 +183,7 @@ pub fn solve(rom: &Rom, o: usize, after: &Row, floor: usize, opposite: bool, thr
                         run[..0x64 - Y0].fill(NONE)
                     }
                 };
-                fill(&mut row, |d| if d > x { after } else { &inside[(x - d) % 4] }, roof, floor, opposite, threads);
+                fill(&mut row, |d| if d > x { after } else { &inside[(x - d) % 4] }, roof, floor, extra, threads);
             }
             inside[x % 4] = row;
             visit(x, Some(&inside[x % 4]), None);
@@ -191,7 +205,7 @@ pub fn solve(rom: &Rom, o: usize, after: &Row, floor: usize, opposite: bool, thr
                 }
             }
         };
-        fill(&mut row, |d| if d > x { after } else { &clear[(x - d) % 4] }, contact, floor, opposite, threads);
+        fill(&mut row, |d| if d > x { after } else { &clear[(x - d) % 4] }, contact, floor, extra, threads);
         clear[x % 4] = row;
         visit(x, None, Some(&clear[x % 4]));
     }

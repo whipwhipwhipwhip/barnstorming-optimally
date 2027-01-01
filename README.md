@@ -13,7 +13,7 @@ Investigations into a (hopefully provable) optimum for Barnstorming (Atari 2600,
 | 32.49 is possible | The run finishes in 32.49 in [stable-retro](https://github.com/Farama-Foundation/stable-retro), from power-on and with controller inputs only. It has not been tried in BizHawk yet. |
 | Nothing is faster | A search over every start and input in our own simulator. The simulator matches stable-retro in every test so far. |
 
-The result is for Game 1 at difficulty B, with the switches left alone and inputs that change once per frame. It allows any starting position of the windmill, goose wings and plane that earlier play can set up.
+The result is for Game 1 at difficulty B, without glitches and with the switches left alone. That is the category that the withdrawn 32.04 record was listed in. It allows any starting position of the windmill, goose wings and plane that earlier play can set up.
 
 ## Layout
 
@@ -91,12 +91,18 @@ rust/target/release/decide Barnstorming.bin 1947 --lanes 1,2
 rust/target/release/exclusions Barnstorming.bin
 ```
 
-- `decide` follows every possible run frame by frame, and finds none that finishes within 1947 frames, from any of the 24 windmill and goose wing phases. To keep that manageable, one state (a "leader") stands for every plane behind it. That can only make the course easier, and so can leaving out the highest lane of geese (`--lanes 1,2`), so "no run" still holds for the real game. Runs that hit a goose are bounded separately, and need at least 1950 frames. This takes about 3 minutes and 5 GB, plus a minute or so to build its table.
+- `decide` follows every possible run frame by frame, and finds none that finishes within 1947 frames, from any of the 24 windmill and goose wing phases. To keep that manageable, one state (a "leader") stands for every plane behind it. That can only make the course easier, and so can leaving out the highest lane of geese (`--lanes 1,2`), so "no run" still holds for the real game. Runs that hit a goose are bounded separately, and need at least 1950 frames. This takes about 4 minutes and 10 GB. With `--store`, later runs read the table from disk, and take about 3 minutes and 5 GB.
 - `exclusions` shows that runs that crash need at least 1951 frames, and runs that miss a barn at least 2069.
+
+A real button can also change partway through a frame. In play the game reads it three times per frame: for the speed, for the plane's picture and for the sound. So all that a mid-frame change can do is put the picture out of step with the speed. `--mid-frame` allows that, and 1947 is still ruled out for all 24 phases (about 5 minutes and 10 GB):
+
+```bash
+rust/target/release/decide Barnstorming.bin 1947 --lanes 1,2 --mid-frame
+```
 
 `decide` has two stricter modes, which cost more:
 
-- `--exact` also keeps track of the plane's exact speed and picture. It rules out 1947 for all 24 phases too (7 minutes, 11 GB).
+- `--exact` also keeps track of the plane's exact speed and picture. It rules out 1947 for all 24 phases too (7 minutes and 11 GB, with the table already stored).
 - `--exact --fractions` also lets a leader stand only for planes with the same fraction of a pixel. Without it, a leader can gain most of a pixel for free where one obstacle follows another.
 
 To check the search itself, all three modes follow the real 1948-frame run and confirm that a leader stands for it on every frame. `--test` does the same for about 3 million frames of disturbed flights, made from a few hundred known runs:

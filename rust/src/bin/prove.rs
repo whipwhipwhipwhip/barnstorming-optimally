@@ -35,7 +35,7 @@ impl Checkpoints {
     /// Keeps the best value over the three plane pictures if those are blurred, and likewise for speed.
     fn new(rom: &Rom, o: usize, after: &Row, blur: Blur, threads: usize) -> Checkpoints {
         let mut rows = HashMap::new();
-        solve(rom, o, after, 16, false, threads, |x, inside, clear| {
+        solve(rom, o, after, 16, Extra::default(), threads, |x, inside, clear| {
             if x % GAP < 3 {
                 let (row, touched) = inside.map_or_else(|| (clear.unwrap(), false), |r| (r, true));
                 rows.insert((x, touched), if blur.plane { Small::new(&fold(row, blur, threads), threads) } else { Small::new(row, threads) });
@@ -259,7 +259,7 @@ fn main() {
     // slowed[o][x]: fewest frames left from there at 16/16 px per frame, at any height
     let mut slowed = vec![vec![NONE; 184]; LAST + 1];
     for o in (1..=LAST).rev() {
-        row = solve(&quiet, o, &row, 16, false, threads, |x, inside, clear| {
+        row = solve(&quiet, o, &row, 16, Extra::default(), threads, |x, inside, clear| {
             for r in [inside, clear].into_iter().flatten() {
                 let least = (0..36).flat_map(|i| &r[i * NVX * BLOCK..][..BLOCK]).min().unwrap();
                 slowed[o][x] = slowed[o][x].min(*least);

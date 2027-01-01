@@ -38,7 +38,7 @@ struct Checkpoints(HashMap<(usize, bool), (u16, Vec<u8>)>);
 impl Checkpoints {
     fn new(rom: &Rom, o: usize, after: &Row, threads: usize) -> Checkpoints {
         let mut rows = HashMap::new();
-        solve(rom, o, after, 16, false, threads, |x, inside, clear| {
+        solve(rom, o, after, 16, Extra::default(), threads, |x, inside, clear| {
             if x % GAP < 3 {
                 let (row, touched) = inside.map_or_else(|| (clear.unwrap(), false), |r| (r, true));
                 let size = row.len().div_ceil(threads);
@@ -407,7 +407,7 @@ fn main() {
     let mut row = vec![NONE; BLOCK * BLOCKS];
     entry[LAST + 1] = Some(Small::new(&row, threads));
     for o in (2..=LAST).rev() {
-        row = solve(&quiet, o, &row, 16, false, threads, |_, _, _| {});
+        row = solve(&quiet, o, &row, 16, Extra::default(), threads, |_, _, _| {});
         entry[o] = Some(Small::new(&row, threads));
     }
     drop(row);

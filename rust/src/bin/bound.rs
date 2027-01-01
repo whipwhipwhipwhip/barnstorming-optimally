@@ -104,6 +104,7 @@ fn main() {
     let has = |f: &str| args.iter().any(|a| a == f);
     let path = args.iter().find(|a| !a.starts_with("--")).expect("usage: bound ROM [--no-windmills] [--opposite]");
     let (opposite, hits) = (has("--opposite"), has("--hits"));
+    let extra = Extra { opposite, ..Default::default() };
     let mut rom = Rom::new(&std::fs::read(path).expect("cannot read the ROM")).without_geese();
     if has("--no-windmills") {
         rom = rom.without_windmills();
@@ -133,7 +134,7 @@ fn main() {
     entry[LAST + 1] = vec![NONE; BLOCK * BLOCKS];
     for o in (1..=LAST).rev() {
         let after = std::mem::take(&mut entry[o + 1]);
-        entry[o] = solve(&rom, o, &after, if hits { 16 } else { 24 }, opposite, threads, |x, _, clear| {
+        entry[o] = solve(&rom, o, &after, if hits { 16 } else { 24 }, extra, threads, |x, _, clear| {
             if let (1, Some(clear)) = (o, clear) {
                 for (b, (_, _, s)) in best.iter_mut().zip(&starts) {
                     for (i, (g, _)) in s.states.iter().enumerate().filter(|(_, s)| s.0.x[0] as usize == x) {
@@ -166,7 +167,7 @@ fn main() {
         let o = game.obstacle as usize;
         let floor = if o == 1 { 24 } else { 34 };
         let mut store: HashMap<(usize, bool), Row> = HashMap::new();
-        solve(&rom, o, &entry[o + 1], floor, opposite, threads, |x, inside, clear| {
+        solve(&rom, o, &entry[o + 1], floor, extra, threads, |x, inside, clear| {
             if x % 24 < 3 {
                 let (row, touched) = inside.map_or_else(|| (clear.unwrap(), false), |r| (r, true));
                 let part = row.chunks(BLOCK * NVX).flat_map(|c| &c[(floor - VX0) * BLOCK..]).copied().collect();

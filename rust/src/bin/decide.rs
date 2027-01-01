@@ -1,6 +1,6 @@
 //! Is there any run of at most N frames? The same question as `prove.rs`, with far fewer states.
 //!
-//!   cargo run --release --bin decide -- ROM N [--scouts FILE] [--mill M,..] [--wings W,..] [--lanes L,..] [--store DIR] [--exact [--fractions]] [--trace [--heights FILE]] [--test | --test-hits [--sample N]]
+//!   cargo run --release --bin decide -- ROM N [--scouts FILE] [--mill M,..] [--wings W,..] [--lanes L,..] [--store DIR] [--mid-frame] [--exact [--fractions]] [--trace [--heights FILE]] [--test | --test-hits [--sample N]]
 //!
 //! Follows leaders, each of which stands for itself and everything behind it (see `front.rs`). A
 //! leader is dropped only when the goose-free table shows that neither it nor anything behind it
@@ -13,6 +13,10 @@
 //!
 //! --fractions lets a leader stand only for planes with the same fraction of a pixel. It is stricter
 //! still: it stops leaders from gaining most of a pixel for free where one obstacle follows another.
+//!
+//! --mid-frame lets the button change within a frame, as it can on a real console. All that it can
+//! do is put the plane's picture out of step with its speed. The search without --exact already lets
+//! the plane show any picture on any frame, so only the table has to change.
 //!
 //! --store keeps the slow first part of the table in a folder (3.5 GB) and reuses it. Empty the
 //! folder if the solver changes.
@@ -48,9 +52,9 @@ struct Table {
 }
 
 impl Table {
-    fn new(rom: &Rom, o: usize, after: &Row, exact: bool, same: bool, threads: usize) -> Table {
+    fn new(rom: &Rom, o: usize, after: &Row, exact: bool, same: bool, extra: Extra, threads: usize) -> Table {
         let mut rows: [Vec<Small>; 2] = [vec![], vec![]];
-        solve(rom, o, after, 16, false, threads, |x, inside, clear| {
+        solve(rom, o, after, 16, extra, threads, |x, inside, clear| {
             for (touched, row) in [(0, clear), (1, inside)] {
                 let Some(row) = row else { continue };
                 while rows[touched].len() < x {
@@ -708,6 +712,9 @@ fn main() {
         return;
     }
 
+    let extra = Extra { mid_frame: flag("--mid-frame"), ..Default::default() };
+    assert!(!extra.mid_frame || w.slower() && !flag("--store") && !w.trace, "--mid-frame cannot be used with --exact, --store or --trace");
+
     let clock = Instant::now();
     // the lowest place where a goose can touch the plane
     let reach = (0..rom.goose.len()).map(|i| 63 - (rom.goose[i] | 1).leading_zeros() as usize).max().unwrap() + 35;
@@ -731,7 +738,7 @@ fn main() {
             entry[o] = None;
             continue;
         }
-        row = solve(&quiet, o, &row, 16, false, threads, |x, inside, clear| {
+        row = solve(&quiet, o, &row, 16, extra, threads, |x, inside, clear| {
             for r in [inside, clear].into_iter().flatten() {
                 for run in (0..36).flat_map(|i| r[i * NVX * BLOCK..][..BLOCK].chunks(NY)) {
                     slow[0][o][x] = slow[0][o][x].min(*run.iter().min().unwrap());
@@ -779,7 +786,7 @@ fn main() {
         if o == LAST {
             entry[o + 1] = Some(after); // never stored
         }
-        Table::new(&quiet, o, &row, !seen.blur.plane, same, threads)
+        Table::new(&quiet, o, &row, !seen.blur.plane, same, extra, threads)
     };
     for o in 1..=LAST {
         if o >= 3 {
