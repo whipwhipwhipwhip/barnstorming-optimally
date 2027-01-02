@@ -131,7 +131,7 @@ uv run python python/verify_run.py Barnstorming.bin runs/1948.txt --png final.pn
 
 `runs/1948_inputs.txt` lists its inputs from power-on, one frame per line.
 
-`runs/1948.bk2` is the same run as a BizHawk movie. It replays to 32.49 in stable-retro, but has not been tried in BizHawk yet. It was made from the text file, with the settings copied from Alyosha's movie:
+`runs/1948.bk2` is the same run as a BizHawk movie. It was made from the text file, with the settings copied from Alyosha's movie:
 
 ```bash
 uv run python python/make_bk2.py Barnstorming.bin runs/1948.txt alyosha-barnstorming.bk2 runs/1948.bk2
