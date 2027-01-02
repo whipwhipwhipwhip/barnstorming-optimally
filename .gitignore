@@ -229,3 +229,4 @@ ram.csv
 !runs/*.bk2
 store/
 near.txt
+.DS_Store
